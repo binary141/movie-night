@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Movie Night — Plex gallery</title>
+  {{template "style"}}
+  <style>
+    main { max-width: none; }
+    .gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr)); gap: 1.25rem; list-style: none; padding: 0; margin: 0 0 1.5rem; }
+    .gallery-item { min-width: 0; }
+    .gallery-poster {
+      width: 100%; aspect-ratio: 2 / 3; object-fit: cover; border-radius: 0.5rem; display: block;
+      background: var(--base100); display: flex; align-items: center; justify-content: center; font-size: 2rem;
+    }
+    img.gallery-poster { display: block; }
+    .gallery-title { margin-top: 0.4rem; font-size: 0.9rem; font-weight: 600; line-height: 1.3; overflow-wrap: anywhere; }
+    .gallery-year { font-size: 0.8rem; color: var(--base500); }
+    .plex-search { display: flex; gap: 0.75rem; margin-bottom: 1rem; }
+    .plex-search button { flex-shrink: 0; width: auto; margin-top: 0; }
+  </style>
+</head>
+<body>
+  <main>
+    <header class="topbar">
+      <h1>🍿 Movie Night</h1>
+      <div>
+        {{template "theme-toggle"}}
+        <form class="inline" method="post" action="/logout">
+          <button type="submit" class="linkish">sign out</button>
+        </form>
+      </div>
+    </header>
+
+    <p><a href="/plex">&larr; search</a> · <a href="/lists">all lists</a></p>
+
+    {{if not .Enabled}}
+    <div class="card">
+      <h2>Plex gallery</h2>
+      <p class="muted">Plex isn't set up. Add <code>PLEX_URL</code> and <code>PLEX_TOKEN</code> to <code>.env</code> and restart.</p>
+    </div>
+    {{else}}
+    <div class="card">
+      <h2>Plex gallery</h2>
+      <form method="get" action="/plex/gallery" class="plex-search">
+        <input type="text" name="q" value="{{.Query}}" placeholder="Filter by title…" maxlength="200" autocomplete="off">
+        <button type="submit">Filter</button>
+      </form>
+
+      <h2>Movies <span class="muted">({{len .Movies}})</span></h2>
+      {{if .Movies}}
+      <ul class="gallery">
+        {{range .Movies}}{{template "gallery-item" .}}{{end}}
+      </ul>
+      {{else}}
+      <p class="muted">No movies{{if .Query}} match “{{.Query}}”{{end}}.</p>
+      {{end}}
+
+      <h2>TV shows <span class="muted">({{len .Shows}})</span></h2>
+      {{if .Shows}}
+      <ul class="gallery">
+        {{range .Shows}}{{template "gallery-item" .}}{{end}}
+      </ul>
+      {{else}}
+      <p class="muted">No TV shows{{if .Query}} match “{{.Query}}”{{end}}.</p>
+      {{end}}
+
+      {{if .Truncated}}
+      <p class="muted">Showing the first {{.Limit}} titles. Filter by title to find more.</p>
+      {{end}}
+    </div>
+    {{end}}
+  </main>
+</body>
+</html>
+{{define "gallery-item"}}
+<li class="gallery-item">
+  {{if .Thumb}}
+  <img class="gallery-poster" src="/plex/thumb/{{.RatingKey}}" alt="" loading="lazy">
+  {{else}}
+  <div class="gallery-poster">🎬</div>
+  {{end}}
+  <div class="gallery-title">{{.Title}}</div>
+  {{if .Year}}<div class="gallery-year">{{.Year}}</div>{{end}}
+</li>
+{{end}}

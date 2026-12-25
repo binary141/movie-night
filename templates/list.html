@@ -43,6 +43,12 @@
     }
     .card button.remove-item:hover { background: #e5484d; color: #fff; }
     .card button.comment-action:hover { background: var(--base100); }
+    .plex-status {
+      font-size: 0.75rem; padding: 0.15rem 0.5rem; border-radius: 999px; white-space: nowrap;
+      border: 1px solid currentColor;
+    }
+    .plex-status.in { color: #3fb950; }
+    .plex-status.missing { color: #d29922; }
     .comments { font-size: 0.9rem; min-width: 0; padding-left: 1rem; align-self: stretch; border-left: 2px solid var(--base200, #e5e5e5); }
     .comments .empty { margin: 0; font-size: 0.85rem; }
     .comment { margin-bottom: 0.75rem; min-width: 0; }
@@ -95,6 +101,12 @@
     <div class="card">
       <h2>{{.List.Name}}</h2>
       <p class="muted">by {{.List.OwnerName}} · {{if .List.IsPublic}}public{{else}}private{{end}}</p>
+      {{if $.PlexEnabled}}
+      <p class="muted">
+        {{if .MissingOnly}}Showing only movies that aren't in Plex. <a href="/lists/{{.List.ID}}">Show all</a>
+        {{else}}<a href="/lists/{{.List.ID}}?missing=1">Show only movies not in Plex</a>{{end}}
+      </p>
+      {{end}}
       {{if .Items}}
       <ul class="watched">
         {{range .Items}}
@@ -109,6 +121,9 @@
             <div class="info">
               <div class="title-row">
                 <strong>{{.Title}}</strong>{{if .Year}} <span class="muted">({{.Year}})</span>{{end}}{{if eq .MediaType "series"}} <span class="muted">· TV show</span>{{end}}
+                {{if $.PlexEnabled}}
+                <span class="plex-status {{if .InPlex}}in{{else}}missing{{end}}">{{if .InPlex}}In Plex{{else}}Not in Plex{{end}}</span>
+                {{end}}
                 <button type="button" class="add-comment" title="Add a comment on this movie"
                         onclick="document.getElementById('comment-modal-{{$itemID}}').showModal()">+ Comment</button>
                 {{if $.IsOwner}}

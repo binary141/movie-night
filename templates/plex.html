@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Movie Night — Plex library</title>
+  {{template "style"}}
+  <style>
+    .plex-result { display: flex; gap: 1rem; align-items: flex-start; }
+    .plex-info { min-width: 0; }
+    .plex-poster {
+      width: 4.5rem; height: 6.75rem; object-fit: cover; border-radius: 0.375rem; flex-shrink: 0;
+      background: var(--base100); display: flex; align-items: center; justify-content: center; font-size: 1.5rem;
+    }
+    .plex-summary {
+      margin: 0.5rem 0 0; color: var(--base700); font-size: 0.9rem; line-height: 1.45; max-width: 70ch;
+      display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
+    }
+    .plex-result .modal-meta { margin: 0.35rem 0; }
+    .plex-search { display: flex; gap: 0.75rem; margin-bottom: 1rem; }
+    .plex-search button { flex-shrink: 0; width: auto; margin-top: 0; }
+    .card h2 + .watched { margin-bottom: 1.5rem; }
+  </style>
+</head>
+<body>
+  <main>
+    <header class="topbar">
+      <h1>🍿 Movie Night</h1>
+      <div>
+        {{template "theme-toggle"}}
+        <form class="inline" method="post" action="/logout">
+          <button type="submit" class="linkish">sign out</button>
+        </form>
+      </div>
+    </header>
+
+    <p><a href="/lists">&larr; all lists</a></p>
+
+    {{if not .Enabled}}
+    <div class="card">
+      <h2>Plex library</h2>
+      <p class="muted">Plex isn't set up. Add <code>PLEX_URL</code> and <code>PLEX_TOKEN</code> to <code>.env</code> and restart.</p>
+    </div>
+    {{else}}
+    <div class="card">
+      <h2>Search Plex</h2>
+      <p class="muted">
+        {{if .HasSynced}}Last synced {{.LastSynced.Format "Jan 2, 2006 3:04 PM"}}.{{else}}Not synced yet.{{end}}
+        Search uses the last sync, so sync again after adding things to Plex.
+      </p>
+      <form method="post" action="/plex/sync">
+        <button type="submit" class="primary">Sync from Plex</button>
+      </form>
+      <p><a href="/plex/gallery">Browse the gallery →</a></p>
+    </div>
+
+    <div class="card">
+      <form method="get" action="/plex" class="plex-search">
+        <input type="text" name="q" value="{{.Query}}" placeholder="Search by title…" maxlength="200" autocomplete="off" autofocus>
+        <button type="submit">Search</button>
+      </form>
+
+      {{if not .Query}}
+      <p class="muted">Type a title to search. To browse everything, open the <a href="/plex/gallery">gallery</a>.</p>
+      {{else}}
+      <h2>Movies <span class="muted">({{len .Movies}})</span></h2>
+      {{if .Movies}}
+      <ul class="watched">
+        {{range .Movies}}{{template "plex-item" .}}{{end}}
+      </ul>
+      {{else}}
+      <p class="muted">No movies match “{{.Query}}”.</p>
+      {{end}}
+
+      <h2>TV shows <span class="muted">({{len .Shows}})</span></h2>
+      {{if .Shows}}
+      <ul class="watched">
+        {{range .Shows}}{{template "plex-item" .}}{{end}}
+      </ul>
+      {{else}}
+      <p class="muted">No TV shows match “{{.Query}}”.</p>
+      {{end}}
+      {{end}}
+
+      {{if .Truncated}}
+      <p class="muted">Showing the first {{.Limit}} titles. Filter by title to find more.</p>
+      {{end}}
+    </div>
+    {{end}}
+  </main>
+</body>
+{{define "plex-item"}}
+<li class="plex-result">
+  {{if .Thumb}}
+  <img class="plex-poster" src="/plex/thumb/{{.RatingKey}}" alt="" loading="lazy">
+  {{else}}
+  <div class="plex-poster placeholder">🎬</div>
+  {{end}}
+  <div class="plex-info">
+    <strong>{{.Title}}</strong>{{if .Year}} <span class="muted">({{.Year}})</span>{{end}}
+    <div class="modal-meta">
+      {{if .ContentRating}}<span class="pill">{{.ContentRating}}</span>{{end}}
+      {{if .Runtime}}<span class="pill">{{.Runtime}}</span>{{end}}
+      {{if .Rating}}<span class="pill rating">★ {{.Rating}}</span>{{end}}
+    </div>
+    {{if .Genres}}<div class="muted">{{.Genres}}</div>{{end}}
+    {{if .Director}}<div class="muted">Directed by {{.Director}}</div>{{end}}
+    {{if .Summary}}<p class="plex-summary">{{.Summary}}</p>{{end}}
+  </div>
+</li>
+{{end}}
+</html>

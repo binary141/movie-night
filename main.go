@@ -42,7 +42,12 @@ func main() {
 		log.Print("OMDB_API_KEY not set — movie search disabled, manual titles still work")
 	}
 
-	app := &App{store: &Store{pool: pool}, tmpl: tmpl, omdb: omdb}
+	plex := NewPlex(os.Getenv("PLEX_URL"), os.Getenv("PLEX_TOKEN"))
+	if plex == nil {
+		log.Print("PLEX_URL or PLEX_TOKEN not set — Plex library features are off")
+	}
+
+	app := &App{store: &Store{pool: pool}, tmpl: tmpl, omdb: omdb, plex: plex}
 
 	static, err := fs.Sub(staticFS, "static")
 	if err != nil {
@@ -63,6 +68,10 @@ func main() {
 	mux.HandleFunc("POST /register", app.register)
 	mux.HandleFunc("POST /logout", app.logout)
 	mux.Handle("GET /{$}", app.requireUser(app.rootRedirect))
+	mux.Handle("GET /plex", app.requireUser(app.plexPage))
+	mux.Handle("GET /plex/gallery", app.requireUser(app.plexGallery))
+	mux.Handle("POST /plex/sync", app.requireUser(app.plexSync))
+	mux.Handle("GET /plex/thumb/{ratingKey}", app.requireUser(app.plexThumb))
 	mux.Handle("GET /lists", app.requireUser(app.listsPage))
 	mux.Handle("POST /lists", app.requireUser(app.createList))
 	mux.Handle("GET /lists/{id}", app.requireUser(app.listPage))

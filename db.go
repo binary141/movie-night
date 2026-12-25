@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -68,6 +69,28 @@ ALTER TABLE list_items ADD COLUMN IF NOT EXISTS media_type TEXT NOT NULL DEFAULT
 ALTER TABLE list_items DROP CONSTRAINT IF EXISTS list_items_list_id_title_year_key;
 CREATE UNIQUE INDEX IF NOT EXISTS list_items_list_title_year_type ON list_items (list_id, title, year, media_type);
 
+-- The Plex library as last synced. Rows are replaced wholesale on each sync.
+CREATE TABLE IF NOT EXISTS plex_movies (
+	rating_key TEXT PRIMARY KEY,
+	title TEXT NOT NULL,
+	year TEXT NOT NULL DEFAULT '',
+	imdb_id TEXT NOT NULL DEFAULT ''
+);
+
+ALTER TABLE plex_movies ADD COLUMN IF NOT EXISTS content_rating TEXT NOT NULL DEFAULT '';
+ALTER TABLE plex_movies ADD COLUMN IF NOT EXISTS rating TEXT NOT NULL DEFAULT '';
+ALTER TABLE plex_movies ADD COLUMN IF NOT EXISTS runtime TEXT NOT NULL DEFAULT '';
+ALTER TABLE plex_movies ADD COLUMN IF NOT EXISTS genres TEXT NOT NULL DEFAULT '';
+ALTER TABLE plex_movies ADD COLUMN IF NOT EXISTS director TEXT NOT NULL DEFAULT '';
+ALTER TABLE plex_movies ADD COLUMN IF NOT EXISTS summary TEXT NOT NULL DEFAULT '';
+ALTER TABLE plex_movies ADD COLUMN IF NOT EXISTS media_type TEXT NOT NULL DEFAULT 'movie';
+ALTER TABLE plex_movies ADD COLUMN IF NOT EXISTS thumb TEXT NOT NULL DEFAULT '';
+
+CREATE TABLE IF NOT EXISTS plex_sync (
+	id INT PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+	synced_at TIMESTAMPTZ NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS list_comments (
 	id SERIAL PRIMARY KEY,
 	list_item_id INT NOT NULL REFERENCES list_items(id) ON DELETE CASCADE,
@@ -107,6 +130,8 @@ type ListItem struct {
 	Plot       string
 	ImdbRating string
 	Comments   []ListComment
+	// InPlex is set by the list page when Plex is configured.
+	InPlex bool
 }
 
 // ListComment is a note on a list item, e.g. "we should get the director's cut".
@@ -375,4 +400,123 @@ func (s *Store) DeleteListComment(ctx context.Context, listID, commentID, userID
 		return false, err
 	}
 	return tag.RowsAffected() > 0, nil
+}
+
+// ReplacePlexLibrary swaps the stored Plex library for movies and records when
+// the sync happened. It runs in one transaction so readers never see a half
+// sync.
+func (s *Store) ReplacePlexLibrary(ctx context.Context, movies []PlexMovie) error {
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+
+	if _, err := tx.Exec(ctx, `DELETE FROM plex_movies`); err != nil {
+		return err
+	}
+	for _, m := range movies {
+		if _, err := tx.Exec(ctx,
+			`INSERT INTO plex_movies (rating_key, title, year, imdb_id, content_rating, rating, runtime, genres, director, summary, thumb, media_type)
+			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+			m.RatingKey, m.Title, m.Year, m.IMDbID, m.ContentRating, m.Rating, m.Runtime,
+			m.Genres, m.Director, m.Summary, m.Thumb, m.MediaType); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(ctx,
+		`INSERT INTO plex_sync (id, synced_at) VALUES (1, now())
+		 ON CONFLICT (id) DO UPDATE SET synced_at = EXCLUDED.synced_at`); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// PlexLastSynced returns when the library was last synced, or false if it never
+// has been.
+func (s *Store) PlexLastSynced(ctx context.Context) (time.Time, bool, error) {
+	var t time.Time
+	err := s.pool.QueryRow(ctx, `SELECT synced_at FROM plex_sync WHERE id = 1`).Scan(&t)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return time.Time{}, false, nil
+	}
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	return t, true, nil
+}
+
+// maxPlexLibraryResults caps how many library entries one page shows. Narrow
+// the list with search if your library is bigger than this.
+const maxPlexLibraryResults = 1000
+
+// ListPlexLibrary returns synced Plex movies and shows whose title contains
+// query (all of them when query is empty), ordered by title. It fetches one
+// extra row so the caller can tell when the list was cut short.
+func (s *Store) ListPlexLibrary(ctx context.Context, query string) ([]PlexMovie, error) {
+	pattern := "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(query) + "%"
+	rows, err := s.pool.Query(ctx,
+		`SELECT media_type, rating_key, title, year, imdb_id, content_rating, rating, runtime, genres, director, summary, thumb
+		 FROM plex_movies
+		 WHERE title ILIKE $1
+		 ORDER BY lower(title), year, rating_key
+		 LIMIT $2`, pattern, maxPlexLibraryResults+1)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var movies []PlexMovie
+	for rows.Next() {
+		var m PlexMovie
+		if err := rows.Scan(&m.MediaType, &m.RatingKey, &m.Title, &m.Year, &m.IMDbID, &m.ContentRating, &m.Rating,
+			&m.Runtime, &m.Genres, &m.Director, &m.Summary, &m.Thumb); err != nil {
+			return nil, err
+		}
+		movies = append(movies, m)
+	}
+	return movies, rows.Err()
+}
+
+// ListItemsInPlex reports, for each item on the list, whether it is in the
+// synced Plex library. An item matches on IMDb id when it has one, otherwise on
+// title and year.
+func (s *Store) ListItemsInPlex(ctx context.Context, listID int) (map[int]bool, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT i.id, EXISTS (
+		   SELECT 1 FROM plex_movies p
+		   WHERE (i.imdb_id <> '' AND p.imdb_id = i.imdb_id)
+		      OR (lower(p.title) = lower(i.title) AND p.year = i.year)
+		 )
+		 FROM list_items i WHERE i.list_id = $1`, listID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	inPlex := make(map[int]bool)
+	for rows.Next() {
+		var id int
+		var ok bool
+		if err := rows.Scan(&id, &ok); err != nil {
+			return nil, err
+		}
+		inPlex[id] = ok
+	}
+	return inPlex, rows.Err()
+}
+
+// PlexThumbPath returns the stored poster path for a Plex movie, or false if
+// the movie isn't in the synced library or has no poster.
+func (s *Store) PlexThumbPath(ctx context.Context, ratingKey string) (string, bool, error) {
+	var thumb string
+	err := s.pool.QueryRow(ctx,
+		`SELECT thumb FROM plex_movies WHERE rating_key = $1`, ratingKey).Scan(&thumb)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return thumb, thumb != "", nil
 }

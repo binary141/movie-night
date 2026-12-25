@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
+	"io"
 	"log"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -21,6 +23,7 @@ type App struct {
 	store *Store
 	tmpl  *template.Template
 	omdb  *OMDB
+	plex  *Plex // nil when Plex isn't configured
 }
 
 type ctxKey string
@@ -297,11 +300,13 @@ type listsData struct {
 }
 
 type listData struct {
-	UserID   int
-	Username string
-	List     List
-	IsOwner  bool
-	Items    []ListItem
+	UserID      int
+	Username    string
+	List        List
+	IsOwner     bool
+	Items       []ListItem
+	PlexEnabled bool
+	MissingOnly bool
 }
 
 func (a *App) listsPage(w http.ResponseWriter, r *http.Request) {
@@ -382,14 +387,36 @@ func (a *App) listPage(w http.ResponseWriter, r *http.Request) {
 	for i := range items {
 		items[i].Comments = commentsByItem[items[i].ID]
 	}
+
+	data := listData{}
+	if a.plex != nil {
+		inPlex, err := a.store.ListItemsInPlex(r.Context(), list.ID)
+		if err != nil {
+			a.serverError(w, err)
+			return
+		}
+		data.PlexEnabled = true
+		// "missing" shows only the items that aren't in the Plex library.
+		missingOnly := r.URL.Query().Get("missing") == "1"
+		kept := items[:0]
+		for _, item := range items {
+			item.InPlex = inPlex[item.ID]
+			if missingOnly && item.InPlex {
+				continue
+			}
+			kept = append(kept, item)
+		}
+		items = kept
+		data.MissingOnly = missingOnly
+	}
+
 	user := currentUser(r)
-	a.render(w, "list.html", listData{
-		UserID:   user.ID,
-		Username: user.Username,
-		List:     list,
-		IsOwner:  list.OwnerID == user.ID,
-		Items:    items,
-	})
+	data.UserID = user.ID
+	data.Username = user.Username
+	data.List = list
+	data.IsOwner = list.OwnerID == user.ID
+	data.Items = items
+	a.render(w, "list.html", data)
 }
 
 func (a *App) addListComment(w http.ResponseWriter, r *http.Request) {
@@ -615,6 +642,124 @@ func (a *App) deleteListItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.Redirect(w, r, fmt.Sprintf("/lists/%d", list.ID), http.StatusSeeOther)
+}
+
+// --- plex ---
+
+type plexData struct {
+	Enabled    bool
+	Query      string
+	Movies     []PlexMovie
+	Shows      []PlexMovie
+	Truncated  bool
+	Limit      int
+	HasSynced  bool
+	LastSynced time.Time
+}
+
+// plexLibraryData loads the synced Plex library. It reads only the stored copy,
+// so it doesn't depend on Plex being reachable. With browseAll false, an empty
+// query loads nothing: search is for finding a title, and the gallery is the
+// way to browse everything.
+func (a *App) plexLibraryData(r *http.Request, browseAll bool) (plexData, error) {
+	data := plexData{Enabled: a.plex != nil, Query: strings.TrimSpace(r.FormValue("q"))}
+	if !data.Enabled || (data.Query == "" && !browseAll) {
+		return data, nil
+	}
+	lastSynced, hasSynced, err := a.store.PlexLastSynced(r.Context())
+	if err != nil {
+		return plexData{}, err
+	}
+	data.HasSynced = hasSynced
+	data.LastSynced = lastSynced
+
+	library, err := a.store.ListPlexLibrary(r.Context(), data.Query)
+	if err != nil {
+		return plexData{}, err
+	}
+	if len(library) > maxPlexLibraryResults {
+		library = library[:maxPlexLibraryResults]
+		data.Truncated = true
+		data.Limit = maxPlexLibraryResults
+	}
+	for _, item := range library {
+		if item.MediaType == mediaSeries {
+			data.Shows = append(data.Shows, item)
+		} else {
+			data.Movies = append(data.Movies, item)
+		}
+	}
+	return data, nil
+}
+
+// plexPage searches the Plex library by title.
+func (a *App) plexPage(w http.ResponseWriter, r *http.Request) {
+	data, err := a.plexLibraryData(r, false)
+	if err != nil {
+		a.serverError(w, err)
+		return
+	}
+	a.render(w, "plex.html", data)
+}
+
+// plexGallery browses the whole library as a grid of posters, optionally
+// narrowed by title.
+func (a *App) plexGallery(w http.ResponseWriter, r *http.Request) {
+	data, err := a.plexLibraryData(r, true)
+	if err != nil {
+		a.serverError(w, err)
+		return
+	}
+	a.render(w, "plex-gallery.html", data)
+}
+
+// plexSync reads the Plex movie and show libraries and replaces the stored copy.
+func (a *App) plexSync(w http.ResponseWriter, r *http.Request) {
+	if a.plex == nil {
+		http.Error(w, "Plex is not configured", http.StatusServiceUnavailable)
+		return
+	}
+	library, err := a.plex.ListLibrary(r.Context())
+	if err != nil {
+		a.serverError(w, err)
+		return
+	}
+	if err := a.store.ReplacePlexLibrary(r.Context(), library); err != nil {
+		a.serverError(w, err)
+		return
+	}
+	log.Printf("plex sync: %d items", len(library))
+	http.Redirect(w, r, "/plex", http.StatusSeeOther)
+}
+
+// plexThumb serves a synced movie's poster through the app, so the Plex token
+// stays on the server. The path comes from our own database, never from the
+// request.
+func (a *App) plexThumb(w http.ResponseWriter, r *http.Request) {
+	if a.plex == nil {
+		http.NotFound(w, r)
+		return
+	}
+	thumb, ok, err := a.store.PlexThumbPath(r.Context(), r.PathValue("ratingKey"))
+	if err != nil {
+		a.serverError(w, err)
+		return
+	}
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	body, contentType, err := a.plex.Image(r.Context(), thumb)
+	if err != nil {
+		a.serverError(w, err)
+		return
+	}
+	defer body.Close()
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Cache-Control", "private, max-age=86400")
+	if _, err := io.Copy(w, body); err != nil {
+		log.Printf("plex thumb copy %s: %v", thumb, err)
+	}
 }
 
 // --- helpers ---
