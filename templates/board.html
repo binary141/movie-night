@@ -12,13 +12,17 @@
         <div class="poster placeholder">🎬</div>
         {{end}}
         <div class="info">
-          <strong>{{.Title}}</strong>{{if .Year}} <span class="muted">({{.Year}})</span>{{end}}
+          <strong>{{.Title}}</strong>{{if .Year}} <span class="muted">({{.Year}})</span>{{end}}{{if eq .MediaType "series"}} <span class="muted">· TV show</span>{{end}}
           <div class="muted">added by {{.AddedBy}} on {{.AddedAt.Format "Jan 2, 2006"}}</div>
         </div>
       </button>
       <div class="actions">
         <span class="count">{{.Votes}} vote{{if ne .Votes 1}}s{{end}}</span>
         {{if $.IsMember}}
+        <button hx-post="/t/{{$.TheaterID}}/movies/{{.ID}}/favorite" hx-target="#movie-board"
+                class="{{if .Favorited}}voted{{end}}">
+          {{if .Favorited}}★ Favorited{{else}}☆ Favorite{{end}}
+        </button>
         <button hx-post="/t/{{$.TheaterID}}/vote/{{.ID}}" hx-target="#movie-board"
                 class="{{if .VotedByMe}}voted{{end}}">
           {{if .VotedByMe}}✓ Voted{{else}}Vote{{end}}

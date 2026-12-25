@@ -21,10 +21,18 @@
       <input type="hidden" name="imdbid" value="{{.ImdbID}}">
       <input type="hidden" name="year" value="{{.Year}}">
       <input type="hidden" name="poster" value="{{.Poster}}">
+      <input type="hidden" name="type" value="{{$.MediaType}}">
       <button type="submit">+ Add</button>
     </form>
   </li>
   {{end}}
 </ul>
+{{end}}
+{{if .HasMore}}
+<div class="more-results"
+     hx-get="/t/{{.TheaterID}}/search" hx-include="#title-input, [name='type']:checked"
+     hx-vals='{"pages": {{.NextPages}}}' hx-trigger="revealed" hx-target="#search-results" hx-swap="innerHTML">
+  Loading more…
+</div>
 {{end}}
 {{end}}

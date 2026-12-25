@@ -24,6 +24,7 @@
       <div>
         {{template "theme-toggle"}}
         {{if .LoggedIn}}
+        <a href="/favorites">favorites</a> <a href="/lists">lists</a>
         <span class="muted">hi, {{.Username}}</span>
         <form class="inline" method="post" action="/logout">
           <button type="submit" class="linkish">sign out</button>
@@ -35,16 +36,22 @@
     </header>
 
     {{if .IsMember}}
-    <form class="add-form" hx-post="/t/{{.TheaterID}}/movies" hx-target="#movie-board"
+    <div class="media-toggle">
+      <label><input type="radio" name="type" value="movie" checked
+             hx-get="/t/{{.TheaterID}}/search" hx-trigger="change" hx-include="#title-input" hx-target="#search-results"> Movie</label>
+      <label><input type="radio" name="type" value="series"
+             hx-get="/t/{{.TheaterID}}/search" hx-trigger="change" hx-include="#title-input" hx-target="#search-results"> TV show</label>
+    </div>
+    <form class="add-form" hx-post="/t/{{.TheaterID}}/movies" hx-target="#movie-board" hx-include="[name='type']:checked"
           hx-on::after-request="if (event.detail.successful && event.detail.elt === this) { this.reset(); document.getElementById('search-results').innerHTML = ''; }">
       <input type="text" name="title" id="title-input" placeholder="Search for a movie…"
              maxlength="200" required autocomplete="off"
-             hx-get="/t/{{.TheaterID}}/search" hx-trigger="input changed delay:400ms"
+             hx-get="/t/{{.TheaterID}}/search" hx-trigger="input changed delay:400ms" hx-include="[name='type']:checked"
              hx-target="#search-results" hx-sync="this:replace">
       <button type="submit" class="primary">Add</button>
     </form>
     <div id="search-results"></div>
-    <p class="muted">Pick a search result (or just hit Add). Everyone gets one vote — click again to remove it, or vote elsewhere to move it.</p>
+    <p class="muted">Pick a movie or TV show above, then search or hit Add. Everyone gets one vote — click again to remove it, or vote elsewhere to move it.</p>
     {{else}}
     <p class="muted">You're viewing this theater's queue.
       {{if .LoggedIn}}Join it to add movies and vote.{{else}}<a href="{{.LoginURL}}">Sign in</a> to add movies and vote.{{end}}

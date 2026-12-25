@@ -86,6 +86,63 @@ CREATE TABLE IF NOT EXISTS sessions (
 	user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
 	created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- Favorites store a snapshot of the movie's title/year/poster rather than a
+-- reference to movies(id), so they survive the movie leaving a theater's queue.
+CREATE TABLE IF NOT EXISTS favorites (
+	id SERIAL PRIMARY KEY,
+	user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	title TEXT NOT NULL,
+	year TEXT NOT NULL DEFAULT '',
+	poster TEXT NOT NULL DEFAULT '',
+	created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+	UNIQUE (user_id, title, year)
+);
+
+-- Lists are not theater-scoped: a public list is visible to every signed-in user.
+CREATE TABLE IF NOT EXISTS lists (
+	id SERIAL PRIMARY KEY,
+	owner_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	name TEXT NOT NULL,
+	is_public BOOLEAN NOT NULL DEFAULT false,
+	created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS list_items (
+	id SERIAL PRIMARY KEY,
+	list_id INT NOT NULL REFERENCES lists(id) ON DELETE CASCADE,
+	title TEXT NOT NULL,
+	year TEXT NOT NULL DEFAULT '',
+	poster TEXT NOT NULL DEFAULT '',
+	created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+	UNIQUE (list_id, title, year)
+);
+
+ALTER TABLE list_items ADD COLUMN IF NOT EXISTS imdb_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE list_items ADD COLUMN IF NOT EXISTS rated TEXT NOT NULL DEFAULT '';
+ALTER TABLE list_items ADD COLUMN IF NOT EXISTS runtime TEXT NOT NULL DEFAULT '';
+ALTER TABLE list_items ADD COLUMN IF NOT EXISTS genre TEXT NOT NULL DEFAULT '';
+ALTER TABLE list_items ADD COLUMN IF NOT EXISTS director TEXT NOT NULL DEFAULT '';
+ALTER TABLE list_items ADD COLUMN IF NOT EXISTS plot TEXT NOT NULL DEFAULT '';
+ALTER TABLE list_items ADD COLUMN IF NOT EXISTS imdb_rating TEXT NOT NULL DEFAULT '';
+
+-- TV shows: media_type is 'movie' or 'series' (OMDb's names). Favorites and list
+-- items are unique per type so a film and a show with the same title can coexist.
+ALTER TABLE movies ADD COLUMN IF NOT EXISTS media_type TEXT NOT NULL DEFAULT 'movie';
+ALTER TABLE favorites ADD COLUMN IF NOT EXISTS media_type TEXT NOT NULL DEFAULT 'movie';
+ALTER TABLE list_items ADD COLUMN IF NOT EXISTS media_type TEXT NOT NULL DEFAULT 'movie';
+CREATE TABLE IF NOT EXISTS list_comments (
+	id SERIAL PRIMARY KEY,
+	list_item_id INT NOT NULL REFERENCES list_items(id) ON DELETE CASCADE,
+	user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	body TEXT NOT NULL,
+	created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+ALTER TABLE favorites DROP CONSTRAINT IF EXISTS favorites_user_id_title_year_key;
+ALTER TABLE list_items DROP CONSTRAINT IF EXISTS list_items_list_id_title_year_key;
+CREATE UNIQUE INDEX IF NOT EXISTS favorites_user_title_year_type ON favorites (user_id, title, year, media_type);
+CREATE UNIQUE INDEX IF NOT EXISTS list_items_list_title_year_type ON list_items (list_id, title, year, media_type);
 `
 
 func migrate(ctx context.Context, pool *pgxpool.Pool) error {
@@ -191,6 +248,7 @@ type Theater struct {
 type MovieRow struct {
 	ID         int
 	Title      string
+	MediaType  string
 	ImdbID     string
 	Year       string
 	Poster     string
@@ -203,8 +261,55 @@ type MovieRow struct {
 	AddedBy    string
 	Votes      int
 	VotedByMe  bool
+	Favorited  bool
 	AddedAt    time.Time
 	CanDelete  bool
+}
+
+// MovieRef is a snapshot of a movie's display fields, used for favorites and
+// list items.
+type MovieRef struct {
+	ID        int
+	Title     string
+	MediaType string
+	Year      string
+	Poster    string
+}
+
+// ListItem is a movie or show on a list. Details are copied from OMDb when the item is
+// added, the same way movies on a theater's board are.
+type ListItem struct {
+	ID         int
+	Title      string
+	MediaType  string
+	Year       string
+	Poster     string
+	ImdbID     string
+	Rated      string
+	Runtime    string
+	Genre      string
+	Director   string
+	Plot       string
+	ImdbRating string
+	Comments   []ListComment
+}
+
+// ListComment is a note on a list item, e.g. "we should get the director's cut".
+type ListComment struct {
+	ID        int
+	ItemID    int
+	UserID    int
+	Username  string
+	Body      string
+	CreatedAt time.Time
+}
+
+type List struct {
+	ID        int
+	OwnerID   int
+	OwnerName string
+	Name      string
+	IsPublic  bool
 }
 
 type WatchedRow struct {
@@ -247,13 +352,13 @@ func (s *Store) DeleteSession(ctx context.Context, token string) error {
 	return err
 }
 
-func (s *Store) AddMovie(ctx context.Context, theaterID int, title, imdbID, year, poster string, details TitleSearchResult, userID int) error {
+func (s *Store) AddMovie(ctx context.Context, theaterID int, title, imdbID, year, poster, mediaType string, details TitleSearchResult, userID int) error {
 	_, err := s.pool.Exec(ctx,
-		`INSERT INTO movies (theater_id, title, imdb_id, year, poster, rated, runtime, genre, director, plot, imdb_rating, added_by)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+		`INSERT INTO movies (theater_id, title, imdb_id, year, poster, rated, runtime, genre, director, plot, imdb_rating, added_by, media_type)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
 		theaterID, title, imdbID, year, poster,
 		details.Rated, details.Runtime, details.Genre, details.Director, details.Plot, details.ImdbRating,
-		userID)
+		userID, mediaType)
 	return err
 }
 
@@ -266,6 +371,8 @@ func (s *Store) ListMovies(ctx context.Context, theaterID, currentUserID int) ([
 		        m.rated, m.runtime, m.genre, m.director, m.plot, m.imdb_rating, u.username,
 		        count(v.user_id) AS votes,
 		        coalesce(bool_or(v.user_id = $1), false) AS voted_by_me,
+		        EXISTS (SELECT 1 FROM favorites f WHERE f.user_id = $1 AND f.title = m.title AND f.year = m.year AND f.media_type = m.media_type) AS favorited,
+		        m.media_type,
 		        m.created_at,
 		        (m.added_by = $1 OR t.created_by = $1) AS can_delete
 		 FROM movies m
@@ -285,7 +392,7 @@ func (s *Store) ListMovies(ctx context.Context, theaterID, currentUserID int) ([
 		var m MovieRow
 		if err := rows.Scan(&m.ID, &m.Title, &m.ImdbID, &m.Year, &m.Poster,
 			&m.Rated, &m.Runtime, &m.Genre, &m.Director, &m.Plot, &m.ImdbRating,
-			&m.AddedBy, &m.Votes, &m.VotedByMe, &m.AddedAt, &m.CanDelete); err != nil {
+			&m.AddedBy, &m.Votes, &m.VotedByMe, &m.Favorited, &m.MediaType, &m.AddedAt, &m.CanDelete); err != nil {
 			return nil, err
 		}
 		movies = append(movies, m)
@@ -591,4 +698,220 @@ func (s *Store) MarkWatched(ctx context.Context, theaterID, movieID int) error {
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+// ToggleFavorite removes the user's favorite for this movie if present,
+// otherwise adds a snapshot of it. The movie must belong to the theater.
+func (s *Store) ToggleFavorite(ctx context.Context, theaterID, movieID, userID int) error {
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+
+	tag, err := tx.Exec(ctx,
+		`DELETE FROM favorites f USING movies m
+		 WHERE m.id = $1 AND m.theater_id = $2 AND f.user_id = $3 AND f.title = m.title AND f.year = m.year AND f.media_type = m.media_type`,
+		movieID, theaterID, userID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		_, err = tx.Exec(ctx,
+			`INSERT INTO favorites (user_id, title, year, poster, media_type)
+			 SELECT $3, title, year, poster, media_type FROM movies WHERE id = $1 AND theater_id = $2
+			 ON CONFLICT (user_id, title, year, media_type) DO NOTHING`,
+			movieID, theaterID, userID)
+		if err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
+}
+
+func (s *Store) ListFavorites(ctx context.Context, userID int) ([]MovieRef, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT id, title, year, poster, media_type FROM favorites
+		 WHERE user_id = $1
+		 ORDER BY title, year, id`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var favorites []MovieRef
+	for rows.Next() {
+		var f MovieRef
+		if err := rows.Scan(&f.ID, &f.Title, &f.Year, &f.Poster, &f.MediaType); err != nil {
+			return nil, err
+		}
+		favorites = append(favorites, f)
+	}
+	return favorites, rows.Err()
+}
+
+// DeleteFavorite only removes a favorite owned by userID; a non-matching id is
+// a no-op.
+func (s *Store) DeleteFavorite(ctx context.Context, userID, favoriteID int) error {
+	_, err := s.pool.Exec(ctx, `DELETE FROM favorites WHERE id = $1 AND user_id = $2`, favoriteID, userID)
+	return err
+}
+
+func (s *Store) CreateList(ctx context.Context, ownerID int, name string, isPublic bool) (int, error) {
+	var id int
+	err := s.pool.QueryRow(ctx,
+		`INSERT INTO lists (owner_id, name, is_public) VALUES ($1, $2, $3) RETURNING id`,
+		ownerID, name, isPublic).Scan(&id)
+	return id, err
+}
+
+// ListVisibleLists returns the user's own lists followed by public lists from
+// everyone else.
+func (s *Store) ListVisibleLists(ctx context.Context, userID int) ([]List, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT l.id, l.owner_id, u.username, l.name, l.is_public FROM lists l
+		 JOIN users u ON u.id = l.owner_id
+		 WHERE l.owner_id = $1 OR l.is_public
+		 ORDER BY (l.owner_id = $1) DESC, l.name, l.id`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var lists []List
+	for rows.Next() {
+		var l List
+		if err := rows.Scan(&l.ID, &l.OwnerID, &l.OwnerName, &l.Name, &l.IsPublic); err != nil {
+			return nil, err
+		}
+		lists = append(lists, l)
+	}
+	return lists, rows.Err()
+}
+
+func (s *Store) GetList(ctx context.Context, listID int) (List, error) {
+	var l List
+	err := s.pool.QueryRow(ctx,
+		`SELECT l.id, l.owner_id, u.username, l.name, l.is_public FROM lists l
+		 JOIN users u ON u.id = l.owner_id
+		 WHERE l.id = $1`, listID).
+		Scan(&l.ID, &l.OwnerID, &l.OwnerName, &l.Name, &l.IsPublic)
+	return l, err
+}
+
+func (s *Store) UpdateList(ctx context.Context, listID int, name string, isPublic bool) error {
+	_, err := s.pool.Exec(ctx,
+		`UPDATE lists SET name = $2, is_public = $3 WHERE id = $1`, listID, name, isPublic)
+	return err
+}
+
+// DeleteList removes the list and its items.
+func (s *Store) DeleteList(ctx context.Context, listID int) error {
+	_, err := s.pool.Exec(ctx, `DELETE FROM lists WHERE id = $1`, listID)
+	return err
+}
+
+func (s *Store) ListListItems(ctx context.Context, listID int) ([]ListItem, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT id, title, year, poster, media_type, imdb_id, rated, runtime, genre, director, plot, imdb_rating
+		 FROM list_items
+		 WHERE list_id = $1
+		 ORDER BY created_at, id`, listID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var items []ListItem
+	for rows.Next() {
+		var m ListItem
+		if err := rows.Scan(&m.ID, &m.Title, &m.Year, &m.Poster, &m.MediaType, &m.ImdbID, &m.Rated, &m.Runtime,
+			&m.Genre, &m.Director, &m.Plot, &m.ImdbRating); err != nil {
+			return nil, err
+		}
+		items = append(items, m)
+	}
+	return items, rows.Err()
+}
+
+// AddListItem adds a movie to the list; adding one that is already there is a
+// no-op.
+func (s *Store) AddListItem(ctx context.Context, listID int, title, year, poster, mediaType string, details TitleSearchResult) error {
+	_, err := s.pool.Exec(ctx,
+		`INSERT INTO list_items (list_id, title, year, poster, media_type, imdb_id, rated, runtime, genre, director, plot, imdb_rating)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+		 ON CONFLICT (list_id, title, year, media_type) DO NOTHING`,
+		listID, title, year, poster, mediaType,
+		details.ImdbID, details.Rated, details.Runtime, details.Genre, details.Director, details.Plot, details.ImdbRating)
+	return err
+}
+
+func (s *Store) DeleteListItem(ctx context.Context, listID, itemID int) error {
+	_, err := s.pool.Exec(ctx,
+		`DELETE FROM list_items WHERE id = $1 AND list_id = $2`, itemID, listID)
+	return err
+}
+
+// ListListComments returns every comment on the list, oldest first. The handler
+// groups them under their items.
+func (s *Store) ListListComments(ctx context.Context, listID int) ([]ListComment, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT c.id, c.list_item_id, c.user_id, u.username, c.body, c.created_at
+		 FROM list_comments c
+		 JOIN list_items i ON i.id = c.list_item_id
+		 JOIN users u ON u.id = c.user_id
+		 WHERE i.list_id = $1
+		 ORDER BY c.created_at, c.id`, listID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var comments []ListComment
+	for rows.Next() {
+		var c ListComment
+		if err := rows.Scan(&c.ID, &c.ItemID, &c.UserID, &c.Username, &c.Body, &c.CreatedAt); err != nil {
+			return nil, err
+		}
+		comments = append(comments, c)
+	}
+	return comments, rows.Err()
+}
+
+// AddListComment reports false when the item isn't on this list.
+func (s *Store) AddListComment(ctx context.Context, listID, itemID, userID int, body string) (bool, error) {
+	tag, err := s.pool.Exec(ctx,
+		`INSERT INTO list_comments (list_item_id, user_id, body)
+		 SELECT i.id, $3::int, $4::text FROM list_items i WHERE i.id = $2 AND i.list_id = $1`,
+		listID, itemID, userID, body)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
+// UpdateListComment changes the body of a comment only when userID wrote it, on
+// this list. Reports false when there was no such comment to update.
+func (s *Store) UpdateListComment(ctx context.Context, listID, commentID, userID int, body string) (bool, error) {
+	tag, err := s.pool.Exec(ctx,
+		`UPDATE list_comments c SET body = $4
+		 FROM list_items i
+		 WHERE c.id = $2 AND c.list_item_id = i.id AND i.list_id = $1 AND c.user_id = $3`,
+		listID, commentID, userID, body)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
+// DeleteListComment only deletes a comment its author wrote, on this list.
+func (s *Store) DeleteListComment(ctx context.Context, listID, commentID, userID int) (bool, error) {
+	tag, err := s.pool.Exec(ctx,
+		`DELETE FROM list_comments c USING list_items i
+		 WHERE c.id = $2 AND c.list_item_id = i.id AND i.list_id = $1 AND c.user_id = $3`,
+		listID, commentID, userID)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() > 0, nil
 }

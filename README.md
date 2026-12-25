@@ -27,6 +27,12 @@ API key the app still works — you just add titles as typed.
   current vote removes it.
 - **Watched** — marking a movie as watched moves it to the history and clears
   all votes for the next round.
+- **Favorites** — star any movie on a theater's board to keep a personal list
+  at `/favorites`. Favorites are a snapshot, so they survive the movie leaving
+  the queue.
+- **Lists** — create named lists at `/lists` (e.g. "Sci-fi picks"). Lists are
+  private by default; tick *Public* to let every signed-in user see them. Only
+  the owner can rename, change visibility, add or remove movies, or delete.
 
 ## Development
 

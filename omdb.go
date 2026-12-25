@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"time"
 )
 
@@ -20,6 +21,27 @@ func NewOMDB(key string) *OMDB {
 	}
 	return &OMDB{key: key, client: &http.Client{Timeout: 5 * time.Second}}
 }
+
+// Media types use OMDb's own names, and are stored in the database as-is.
+const (
+	mediaMovie  = "movie"
+	mediaSeries = "series"
+)
+
+// parseMediaType validates a form value. An absent value means a movie, which
+// is what every search did before TV shows were supported.
+func parseMediaType(s string) (string, bool) {
+	switch s {
+	case "", mediaMovie:
+		return mediaMovie, true
+	case mediaSeries:
+		return mediaSeries, true
+	}
+	return "", false
+}
+
+// omdbPageSize is how many results OMDb returns per search page.
+const omdbPageSize = 10
 
 type SearchResult struct {
 	Title  string
@@ -38,9 +60,10 @@ type TitleSearchResult struct {
 	Rated      string
 }
 
-func (o *OMDB) Search(ctx context.Context, query string) ([]SearchResult, error) {
-	u := "https://www.omdbapi.com/?type=movie&apikey=" + url.QueryEscape(o.key) +
-		"&s=" + url.QueryEscape(query)
+// Search returns one page (1-based, omdbPageSize results) of matches.
+func (o *OMDB) Search(ctx context.Context, query, mediaType string, page int) ([]SearchResult, error) {
+	u := "https://www.omdbapi.com/?type=" + url.QueryEscape(mediaType) + "&apikey=" + url.QueryEscape(o.key) +
+		"&s=" + url.QueryEscape(query) + "&page=" + strconv.Itoa(page)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return nil, err
@@ -86,8 +109,8 @@ func (o *OMDB) Search(ctx context.Context, query string) ([]SearchResult, error)
 // SearchTitle looks up full details for a single movie, preferring an exact
 // imdbID match and falling back to a title lookup when no id is known (e.g.
 // a manually typed title with no search result behind it).
-func (o *OMDB) SearchTitle(ctx context.Context, imdbID, title string) (*TitleSearchResult, error) {
-	u := "https://www.omdbapi.com/?type=movie&apikey=" + url.QueryEscape(o.key)
+func (o *OMDB) SearchTitle(ctx context.Context, imdbID, title, mediaType string) (*TitleSearchResult, error) {
+	u := "https://www.omdbapi.com/?type=" + url.QueryEscape(mediaType) + "&apikey=" + url.QueryEscape(o.key)
 	if imdbID != "" {
 		u += "&i=" + url.QueryEscape(imdbID)
 	} else {

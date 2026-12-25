@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Movie Night — Favorites</title>
+  {{template "style"}}
+</head>
+<body>
+  <main>
+    <header class="topbar">
+      <h1>🍿 Movie Night</h1>
+      <div>
+        {{template "theme-toggle"}}
+        <span class="muted">hi, {{.Username}}</span>
+        <form class="inline" method="post" action="/logout">
+          <button type="submit" class="linkish">sign out</button>
+        </form>
+      </div>
+    </header>
+
+    <p><a href="/theaters">&larr; theaters</a> · <a href="/lists">lists</a></p>
+
+    <div class="card">
+      <h2>Your favorites</h2>
+      {{if .Favorites}}
+      <ul class="watched">
+        {{range .Favorites}}
+        <li>
+          <span>{{.Title}}{{if .Year}} <span class="muted">({{.Year}})</span>{{end}}{{if eq .MediaType "series"}} <span class="muted">· TV show</span>{{end}}</span>
+          <span class="actions">
+            <form class="inline" method="post" action="/favorites/{{.ID}}/delete">
+              <button type="submit" class="linkish">unfavorite</button>
+            </form>
+          </span>
+        </li>
+        {{end}}
+      </ul>
+      {{else}}
+      <p class="muted">No favorites yet — star a movie on any theater's board.</p>
+      {{end}}
+    </div>
+  </main>
+</body>
+</html>

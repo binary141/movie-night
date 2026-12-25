@@ -427,9 +427,10 @@ func (a *App) addMovie(w http.ResponseWriter, r *http.Request) {
 	imdbID := strings.TrimSpace(r.FormValue("imdbid"))
 	year := strings.TrimSpace(r.FormValue("year"))
 	poster := strings.TrimSpace(r.FormValue("poster"))
-	if title != "" && len(title) <= 200 && len(imdbID) <= 20 && len(year) <= 20 && len(poster) <= 500 {
-		details := a.lookupTitleDetails(r.Context(), imdbID, title)
-		if err := a.store.AddMovie(r.Context(), currentTheater(r).ID, title, imdbID, year, poster, details, currentUser(r).ID); err != nil {
+	mediaType, typeOK := parseMediaType(r.FormValue("type"))
+	if typeOK && title != "" && len(title) <= 200 && len(imdbID) <= 20 && len(year) <= 20 && len(poster) <= 500 {
+		details := a.lookupTitleDetails(r.Context(), mediaType, imdbID, title)
+		if err := a.store.AddMovie(r.Context(), currentTheater(r).ID, title, imdbID, year, poster, mediaType, details, currentUser(r).ID); err != nil {
 			a.serverError(w, err)
 			return
 		}
@@ -442,7 +443,7 @@ func (a *App) addMovie(w http.ResponseWriter, r *http.Request) {
 // being added, cache-first like the search endpoint. It never fails the add
 // — on a miss or an OMDb error, the movie is still added with these details
 // left blank.
-func (a *App) lookupTitleDetails(ctx context.Context, imdbID, title string) TitleSearchResult {
+func (a *App) lookupTitleDetails(ctx context.Context, mediaType, imdbID, title string) TitleSearchResult {
 	if a.omdb == nil {
 		return TitleSearchResult{}
 	}
@@ -451,7 +452,7 @@ func (a *App) lookupTitleDetails(ctx context.Context, imdbID, title string) Titl
 	// normalized title, matching the search cache's key style.
 	key := imdbID
 	if key == "" {
-		key = strings.ToLower(strings.Join(strings.Fields(title), " "))
+		key = cacheKey(mediaType, title, 1)
 	}
 
 	details, hit, err := a.store.GetCachedTitle(ctx, key)
@@ -462,7 +463,7 @@ func (a *App) lookupTitleDetails(ctx context.Context, imdbID, title string) Titl
 		return details
 	}
 
-	result, err := a.omdb.SearchTitle(ctx, imdbID, title)
+	result, err := a.omdb.SearchTitle(ctx, imdbID, title, mediaType)
 	if err != nil {
 		log.Printf("omdb title lookup %q: %v", key, err)
 		return TitleSearchResult{}
@@ -501,50 +502,130 @@ func (a *App) deleteMovie(w http.ResponseWriter, r *http.Request) {
 
 type searchData struct {
 	TheaterID int
+	MediaType string
 	Results   []SearchResult
+	HasMore   bool
+	NextPages int
 	Message   string
+}
+
+// maxSearchPages caps how far "Show more" can go: 5 pages is 50 results.
+const maxSearchPages = 5
+
+// cacheKey normalizes a query so "The Matrix" and "the  matrix" share one
+// cache entry. Movies on page 1 keep the bare key that was used before TV
+// support and paging, so their existing cache entries still hit.
+func cacheKey(mediaType, query string, page int) string {
+	key := strings.ToLower(strings.Join(strings.Fields(query), " "))
+	if mediaType != mediaMovie {
+		key = mediaType + ":" + key
+	}
+	if page > 1 {
+		key += "#page=" + strconv.Itoa(page)
+	}
+	return key
+}
+
+// cachedSearch returns one OMDb page of results, serving repeats from the
+// Postgres cache so a repeat search never spends an API credit.
+func (a *App) cachedSearch(ctx context.Context, query, mediaType string, page int) ([]SearchResult, error) {
+	key := cacheKey(mediaType, query, page)
+
+	results, hit, err := a.store.GetCachedSearch(ctx, key)
+	if err != nil {
+		log.Printf("search cache read %q: %v", key, err)
+	}
+	if hit {
+		return results, nil
+	}
+	if a.omdb == nil {
+		return nil, errSearchDisabled
+	}
+	results, err = a.omdb.Search(ctx, query, mediaType, page)
+	if err != nil {
+		return nil, err
+	}
+	if err := a.store.CacheSearch(ctx, key, results); err != nil {
+		log.Printf("search cache write %q: %v", key, err)
+	}
+	return results, nil
+}
+
+var errSearchDisabled = errors.New("movie search is not configured")
+
+// pagedResults is the set of matches shown so far, and whether OMDb may have
+// more beyond the last page fetched.
+type pagedResults struct {
+	Results []SearchResult
+	HasMore bool
+}
+
+// searchPages fetches OMDb pages 1..pages. It stops at the first short page,
+// which means there is nothing further. A failure on a later page keeps what
+// was already fetched rather than discarding it.
+func (a *App) searchPages(ctx context.Context, query, mediaType string, pages int) (pagedResults, error) {
+	var out pagedResults
+	for page := 1; page <= pages; page++ {
+		results, err := a.cachedSearch(ctx, query, mediaType, page)
+		if err != nil {
+			if page == 1 {
+				return pagedResults{}, err
+			}
+			log.Printf("omdb search %q page %d: %v", query, page, err)
+			return out, nil
+		}
+		out.Results = append(out.Results, results...)
+		if len(results) < omdbPageSize {
+			return out, nil
+		}
+	}
+	out.HasMore = pages < maxSearchPages
+	return out, nil
+}
+
+// parsePages reads the "pages" query value: how many pages of results to show.
+func parsePages(s string) (int, bool) {
+	if s == "" {
+		return 1, true
+	}
+	pages, err := strconv.Atoi(s)
+	if err != nil || pages < 1 || pages > maxSearchPages {
+		return 0, false
+	}
+	return pages, true
 }
 
 func (a *App) search(w http.ResponseWriter, r *http.Request) {
 	theaterID := currentTheater(r).ID
+	mediaType, ok := parseMediaType(r.FormValue("type"))
+	if !ok {
+		http.Error(w, "bad media type", http.StatusBadRequest)
+		return
+	}
+	pages, ok := parsePages(r.FormValue("pages"))
+	if !ok {
+		http.Error(w, "bad pages", http.StatusBadRequest)
+		return
+	}
+	data := searchData{TheaterID: theaterID, MediaType: mediaType, NextPages: pages + 1}
 	query := strings.TrimSpace(r.FormValue("title"))
 	if len(query) < 2 {
-		a.render(w, "search-results", searchData{TheaterID: theaterID})
+		a.render(w, "search-results", data)
 		return
 	}
 
-	// Cache key: case- and whitespace-insensitive so "The Matrix" and
-	// "the  matrix" share one entry.
-	key := strings.ToLower(strings.Join(strings.Fields(query), " "))
-
-	results, hit, err := a.store.GetCachedSearch(r.Context(), key)
-	if err != nil {
-		log.Printf("search cache read %q: %v", key, err)
+	found, err := a.searchPages(r.Context(), query, mediaType, pages)
+	switch {
+	case errors.Is(err, errSearchDisabled):
+		data.Message = "Movie search is not configured — set OMDB_API_KEY in .env. You can still add the title as typed."
+	case err != nil:
+		log.Printf("omdb search %q: %v", query, err)
+		data.Message = "Search failed — you can still add the title as typed."
+	default:
+		data.Results = found.Results
+		data.HasMore = found.HasMore
 	}
-	if !hit {
-		if a.omdb == nil {
-			a.render(w, "search-results", searchData{
-				TheaterID: theaterID,
-				Message:   "Movie search is not configured — set OMDB_API_KEY in .env. You can still add the title as typed.",
-			})
-			return
-		}
-		results, err = a.omdb.Search(r.Context(), query)
-		if err != nil {
-			log.Printf("omdb search %q: %v", query, err)
-			a.render(w, "search-results", searchData{TheaterID: theaterID, Message: "Search failed — you can still add the title as typed."})
-			return
-		}
-		if err := a.store.CacheSearch(r.Context(), key, results); err != nil {
-			log.Printf("search cache write %q: %v", key, err)
-		}
-	}
-
-	if len(results) > 6 {
-		results = results[:6]
-	}
-
-	a.render(w, "search-results", searchData{TheaterID: theaterID, Results: results})
+	a.render(w, "search-results", data)
 }
 
 func (a *App) vote(w http.ResponseWriter, r *http.Request) {
@@ -573,6 +654,388 @@ func (a *App) markWatched(w http.ResponseWriter, r *http.Request) {
 	}
 	a.hub.Broadcast()
 	a.renderBoard(w, r)
+}
+
+// --- favorites ---
+
+const (
+	maxListNameLen  = 100
+	maxFilmTitleLen = 200
+	maxYearLen      = 20
+	maxPosterLen    = 500
+	maxImdbIDLen    = 20
+	maxCommentLen   = 500
+)
+
+type favoritesData struct {
+	Username  string
+	Favorites []MovieRef
+}
+
+func (a *App) favoritesPage(w http.ResponseWriter, r *http.Request) {
+	favorites, err := a.store.ListFavorites(r.Context(), currentUser(r).ID)
+	if err != nil {
+		a.serverError(w, err)
+		return
+	}
+	a.render(w, "favorites.html", favoritesData{Username: currentUser(r).Username, Favorites: favorites})
+}
+
+// toggleFavorite stars or unstars a movie for the current user. Favorites are
+// personal, so no websocket broadcast is needed.
+func (a *App) toggleFavorite(w http.ResponseWriter, r *http.Request) {
+	movieID, err := strconv.Atoi(r.PathValue("id"))
+	if err != nil {
+		http.Error(w, "bad movie id", http.StatusBadRequest)
+		return
+	}
+	if err := a.store.ToggleFavorite(r.Context(), currentTheater(r).ID, movieID, currentUser(r).ID); err != nil {
+		a.serverError(w, err)
+		return
+	}
+	a.renderBoard(w, r)
+}
+
+func (a *App) deleteFavorite(w http.ResponseWriter, r *http.Request) {
+	favoriteID, err := strconv.Atoi(r.PathValue("id"))
+	if err != nil {
+		http.Error(w, "bad favorite id", http.StatusBadRequest)
+		return
+	}
+	if err := a.store.DeleteFavorite(r.Context(), currentUser(r).ID, favoriteID); err != nil {
+		a.serverError(w, err)
+		return
+	}
+	http.Redirect(w, r, "/favorites", http.StatusSeeOther)
+}
+
+// --- lists ---
+
+type listsData struct {
+	UserID   int
+	Username string
+	Lists    []List
+}
+
+type listData struct {
+	UserID   int
+	Username string
+	List     List
+	IsOwner  bool
+	Items    []ListItem
+}
+
+func (a *App) listsPage(w http.ResponseWriter, r *http.Request) {
+	user := currentUser(r)
+	lists, err := a.store.ListVisibleLists(r.Context(), user.ID)
+	if err != nil {
+		a.serverError(w, err)
+		return
+	}
+	a.render(w, "lists.html", listsData{UserID: user.ID, Username: user.Username, Lists: lists})
+}
+
+func (a *App) createList(w http.ResponseWriter, r *http.Request) {
+	name := strings.TrimSpace(r.FormValue("name"))
+	if name == "" || len(name) > maxListNameLen {
+		http.Error(w, "list name must be 1-100 characters", http.StatusBadRequest)
+		return
+	}
+	isPublic := r.FormValue("public") != ""
+	id, err := a.store.CreateList(r.Context(), currentUser(r).ID, name, isPublic)
+	if err != nil {
+		a.serverError(w, err)
+		return
+	}
+	http.Redirect(w, r, fmt.Sprintf("/lists/%d", id), http.StatusSeeOther)
+}
+
+// canViewList reports whether userID may see the list: its owner always, and
+// any signed-in user when it is public.
+func canViewList(list List, userID int) bool {
+	return list.IsPublic || list.OwnerID == userID
+}
+
+// loadViewableList loads a list the current user may see. Private lists of
+// other people look exactly like missing ones.
+func (a *App) loadViewableList(w http.ResponseWriter, r *http.Request) (List, bool) {
+	listID, err := strconv.Atoi(r.PathValue("id"))
+	if err != nil {
+		http.Error(w, "bad list id", http.StatusBadRequest)
+		return List{}, false
+	}
+	list, err := a.store.GetList(r.Context(), listID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		http.NotFound(w, r)
+		return List{}, false
+	}
+	if err != nil {
+		a.serverError(w, err)
+		return List{}, false
+	}
+	if !canViewList(list, currentUser(r).ID) {
+		http.NotFound(w, r)
+		return List{}, false
+	}
+	return list, true
+}
+
+// listPage shows a list to anyone who may view it, with each item's comments.
+func (a *App) listPage(w http.ResponseWriter, r *http.Request) {
+	list, ok := a.loadViewableList(w, r)
+	if !ok {
+		return
+	}
+	items, err := a.store.ListListItems(r.Context(), list.ID)
+	if err != nil {
+		a.serverError(w, err)
+		return
+	}
+	comments, err := a.store.ListListComments(r.Context(), list.ID)
+	if err != nil {
+		a.serverError(w, err)
+		return
+	}
+	commentsByItem := make(map[int][]ListComment, len(items))
+	for _, c := range comments {
+		commentsByItem[c.ItemID] = append(commentsByItem[c.ItemID], c)
+	}
+	for i := range items {
+		items[i].Comments = commentsByItem[items[i].ID]
+	}
+	user := currentUser(r)
+	a.render(w, "list.html", listData{
+		UserID:   user.ID,
+		Username: user.Username,
+		List:     list,
+		IsOwner:  list.OwnerID == user.ID,
+		Items:    items,
+	})
+}
+
+func (a *App) addListComment(w http.ResponseWriter, r *http.Request) {
+	list, ok := a.loadViewableList(w, r)
+	if !ok {
+		return
+	}
+	itemID, err := strconv.Atoi(r.PathValue("itemID"))
+	if err != nil {
+		http.Error(w, "bad item id", http.StatusBadRequest)
+		return
+	}
+	body := strings.TrimSpace(r.FormValue("body"))
+	if body == "" || len(body) > maxCommentLen {
+		http.Error(w, "comment must be 1-500 characters", http.StatusBadRequest)
+		return
+	}
+	added, err := a.store.AddListComment(r.Context(), list.ID, itemID, currentUser(r).ID, body)
+	if err != nil {
+		a.serverError(w, err)
+		return
+	}
+	if !added {
+		http.NotFound(w, r)
+		return
+	}
+	http.Redirect(w, r, fmt.Sprintf("/lists/%d", list.ID), http.StatusSeeOther)
+}
+
+// updateListComment lets a comment's author change its text.
+func (a *App) updateListComment(w http.ResponseWriter, r *http.Request) {
+	listID, err := strconv.Atoi(r.PathValue("id"))
+	if err != nil {
+		http.Error(w, "bad list id", http.StatusBadRequest)
+		return
+	}
+	commentID, err := strconv.Atoi(r.PathValue("commentID"))
+	if err != nil {
+		http.Error(w, "bad comment id", http.StatusBadRequest)
+		return
+	}
+	body := strings.TrimSpace(r.FormValue("body"))
+	if body == "" || len(body) > maxCommentLen {
+		http.Error(w, "comment must be 1-500 characters", http.StatusBadRequest)
+		return
+	}
+	updated, err := a.store.UpdateListComment(r.Context(), listID, commentID, currentUser(r).ID, body)
+	if err != nil {
+		a.serverError(w, err)
+		return
+	}
+	if !updated {
+		http.NotFound(w, r)
+		return
+	}
+	http.Redirect(w, r, fmt.Sprintf("/lists/%d", listID), http.StatusSeeOther)
+}
+
+// deleteListComment lets a comment's author remove it. Owners of the list
+// can't delete other people's comments; that keeps the rule simple.
+func (a *App) deleteListComment(w http.ResponseWriter, r *http.Request) {
+	listID, err := strconv.Atoi(r.PathValue("id"))
+	if err != nil {
+		http.Error(w, "bad list id", http.StatusBadRequest)
+		return
+	}
+	commentID, err := strconv.Atoi(r.PathValue("commentID"))
+	if err != nil {
+		http.Error(w, "bad comment id", http.StatusBadRequest)
+		return
+	}
+	deleted, err := a.store.DeleteListComment(r.Context(), listID, commentID, currentUser(r).ID)
+	if err != nil {
+		a.serverError(w, err)
+		return
+	}
+	if !deleted {
+		http.NotFound(w, r)
+		return
+	}
+	http.Redirect(w, r, fmt.Sprintf("/lists/%d", listID), http.StatusSeeOther)
+}
+
+// loadOwnedList loads a list for a mutating request. Only the owner may change
+// a list, so the handler maps the returned status to a response.
+func (a *App) loadOwnedList(w http.ResponseWriter, r *http.Request) (List, bool) {
+	listID, err := strconv.Atoi(r.PathValue("id"))
+	if err != nil {
+		http.Error(w, "bad list id", http.StatusBadRequest)
+		return List{}, false
+	}
+	list, err := a.store.GetList(r.Context(), listID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		http.NotFound(w, r)
+		return List{}, false
+	}
+	if err != nil {
+		a.serverError(w, err)
+		return List{}, false
+	}
+	if list.OwnerID != currentUser(r).ID {
+		http.Error(w, "only the list owner can change it", http.StatusForbidden)
+		return List{}, false
+	}
+	return list, true
+}
+
+func (a *App) updateList(w http.ResponseWriter, r *http.Request) {
+	list, ok := a.loadOwnedList(w, r)
+	if !ok {
+		return
+	}
+	name := strings.TrimSpace(r.FormValue("name"))
+	if name == "" || len(name) > maxListNameLen {
+		http.Error(w, "list name must be 1-100 characters", http.StatusBadRequest)
+		return
+	}
+	isPublic := r.FormValue("public") != ""
+	if err := a.store.UpdateList(r.Context(), list.ID, name, isPublic); err != nil {
+		a.serverError(w, err)
+		return
+	}
+	http.Redirect(w, r, fmt.Sprintf("/lists/%d", list.ID), http.StatusSeeOther)
+}
+
+func (a *App) deleteList(w http.ResponseWriter, r *http.Request) {
+	list, ok := a.loadOwnedList(w, r)
+	if !ok {
+		return
+	}
+	if err := a.store.DeleteList(r.Context(), list.ID); err != nil {
+		a.serverError(w, err)
+		return
+	}
+	http.Redirect(w, r, "/lists", http.StatusSeeOther)
+}
+
+type listSearchData struct {
+	ListID    int
+	MediaType string
+	Results   []SearchResult
+	HasMore   bool
+	NextPages int
+	Message   string
+}
+
+// listSearch renders OMDb matches for the list's add-a-movie box. Only the
+// owner can add, so only the owner gets results.
+func (a *App) listSearch(w http.ResponseWriter, r *http.Request) {
+	list, ok := a.loadOwnedList(w, r)
+	if !ok {
+		return
+	}
+	mediaType, ok := parseMediaType(r.FormValue("type"))
+	if !ok {
+		http.Error(w, "bad media type", http.StatusBadRequest)
+		return
+	}
+	pages, ok := parsePages(r.FormValue("pages"))
+	if !ok {
+		http.Error(w, "bad pages", http.StatusBadRequest)
+		return
+	}
+	data := listSearchData{ListID: list.ID, MediaType: mediaType, NextPages: pages + 1}
+	query := strings.TrimSpace(r.FormValue("title"))
+	if len(query) < 2 {
+		a.render(w, "list-search-results", data)
+		return
+	}
+	found, err := a.searchPages(r.Context(), query, mediaType, pages)
+	switch {
+	case errors.Is(err, errSearchDisabled):
+		data.Message = "Movie search is not configured — set OMDB_API_KEY in .env, or use the manual form below."
+	case err != nil:
+		log.Printf("list omdb search %q: %v", query, err)
+		data.Message = "Search failed — use the manual form below."
+	default:
+		data.Results = found.Results
+		data.HasMore = found.HasMore
+	}
+	a.render(w, "list-search-results", data)
+}
+
+func (a *App) addListItem(w http.ResponseWriter, r *http.Request) {
+	list, ok := a.loadOwnedList(w, r)
+	if !ok {
+		return
+	}
+	title := strings.TrimSpace(r.FormValue("title"))
+	year := strings.TrimSpace(r.FormValue("year"))
+	poster := strings.TrimSpace(r.FormValue("poster"))
+	imdbID := strings.TrimSpace(r.FormValue("imdbid"))
+	mediaType, ok := parseMediaType(r.FormValue("type"))
+	if !ok {
+		http.Error(w, "bad media type", http.StatusBadRequest)
+		return
+	}
+	if title == "" || len(title) > maxFilmTitleLen || len(year) > maxYearLen ||
+		len(poster) > maxPosterLen || len(imdbID) > maxImdbIDLen {
+		http.Error(w, "title must be 1-200 characters, year at most 20, poster at most 500", http.StatusBadRequest)
+		return
+	}
+	details := a.lookupTitleDetails(r.Context(), mediaType, imdbID, title)
+	if err := a.store.AddListItem(r.Context(), list.ID, title, year, poster, mediaType, details); err != nil {
+		a.serverError(w, err)
+		return
+	}
+	http.Redirect(w, r, fmt.Sprintf("/lists/%d", list.ID), http.StatusSeeOther)
+}
+
+func (a *App) deleteListItem(w http.ResponseWriter, r *http.Request) {
+	list, ok := a.loadOwnedList(w, r)
+	if !ok {
+		return
+	}
+	itemID, err := strconv.Atoi(r.PathValue("itemID"))
+	if err != nil {
+		http.Error(w, "bad item id", http.StatusBadRequest)
+		return
+	}
+	if err := a.store.DeleteListItem(r.Context(), list.ID, itemID); err != nil {
+		a.serverError(w, err)
+		return
+	}
+	http.Redirect(w, r, fmt.Sprintf("/lists/%d", list.ID), http.StatusSeeOther)
 }
 
 // --- helpers ---
