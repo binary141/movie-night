@@ -42,7 +42,7 @@ func main() {
 		log.Print("OMDB_API_KEY not set — movie search disabled, manual titles still work")
 	}
 
-	app := &App{store: &Store{pool: pool}, tmpl: tmpl, omdb: omdb, hub: NewHub()}
+	app := &App{store: &Store{pool: pool}, tmpl: tmpl, omdb: omdb}
 
 	static, err := fs.Sub(staticFS, "static")
 	if err != nil {
@@ -62,39 +62,18 @@ func main() {
 	mux.HandleFunc("POST /login", app.login)
 	mux.HandleFunc("POST /register", app.register)
 	mux.HandleFunc("POST /logout", app.logout)
-	mux.HandleFunc("GET /invite/{code}", app.invite)
 	mux.Handle("GET /{$}", app.requireUser(app.rootRedirect))
-	mux.Handle("GET /theaters", app.requireUser(app.theatersPage))
-	mux.Handle("POST /theaters", app.requireUser(app.createTheater))
-	mux.Handle("POST /theaters/join", app.requireUser(app.joinTheater))
-	mux.HandleFunc("GET /ws", app.serveWS)
-	// The board itself is viewable by anyone with the link or theater id,
-	// including logged-out visitors; mutating actions below still require
-	// membership.
-	mux.Handle("GET /t/{theaterID}/", app.optionalUser(app.loadTheater(app.index)))
-	mux.Handle("GET /t/{theaterID}/search", app.requireUser(app.requireTheaterMember(app.search)))
-	mux.Handle("GET /t/{theaterID}/board", app.optionalUser(app.loadTheater(app.board)))
-	mux.Handle("GET /t/{theaterID}/overview", app.requireUser(app.requireTheaterMember(app.theaterOverview)))
-	mux.Handle("POST /t/{theaterID}/delete", app.requireUser(app.requireTheaterMember(app.deleteTheater)))
-	mux.Handle("POST /t/{theaterID}/members/{userID}/remove", app.requireUser(app.requireTheaterMember(app.removeMember)))
-	mux.Handle("POST /t/{theaterID}/movies", app.requireUser(app.requireTheaterMember(app.addMovie)))
-	mux.Handle("POST /t/{theaterID}/vote/{id}", app.requireUser(app.requireTheaterMember(app.vote)))
-	mux.Handle("POST /t/{theaterID}/movies/{id}/delete", app.requireUser(app.requireTheaterMember(app.deleteMovie)))
-	mux.Handle("POST /t/{theaterID}/watched/{id}", app.requireUser(app.requireTheaterMember(app.markWatched)))
-	mux.Handle("POST /t/{theaterID}/movies/{id}/favorite", app.requireUser(app.requireTheaterMember(app.toggleFavorite)))
-	mux.Handle("GET /favorites", app.requireUser(app.favoritesPage))
-	mux.Handle("POST /favorites/{id}/delete", app.requireUser(app.deleteFavorite))
 	mux.Handle("GET /lists", app.requireUser(app.listsPage))
 	mux.Handle("POST /lists", app.requireUser(app.createList))
 	mux.Handle("GET /lists/{id}", app.requireUser(app.listPage))
 	mux.Handle("POST /lists/{id}/update", app.requireUser(app.updateList))
 	mux.Handle("POST /lists/{id}/delete", app.requireUser(app.deleteList))
 	mux.Handle("GET /lists/{id}/search", app.requireUser(app.listSearch))
+	mux.Handle("POST /lists/{id}/items", app.requireUser(app.addListItem))
+	mux.Handle("POST /lists/{id}/items/{itemID}/delete", app.requireUser(app.deleteListItem))
 	mux.Handle("POST /lists/{id}/items/{itemID}/comments", app.requireUser(app.addListComment))
 	mux.Handle("POST /lists/{id}/comments/{commentID}/update", app.requireUser(app.updateListComment))
 	mux.Handle("POST /lists/{id}/comments/{commentID}/delete", app.requireUser(app.deleteListComment))
-	mux.Handle("POST /lists/{id}/items", app.requireUser(app.addListItem))
-	mux.Handle("POST /lists/{id}/items/{itemID}/delete", app.requireUser(app.deleteListItem))
 
 	log.Printf("movie-night listening on :%s", port)
 	log.Fatal(http.ListenAndServe(":"+port, mux))
