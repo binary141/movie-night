@@ -6,11 +6,11 @@
   <li>
     <div class="movie-main">
       {{if .Poster}}
-      <img class="poster-thumb" src="{{.Poster}}" alt="" loading="lazy">
+      <img class="poster" src="{{.Poster}}" alt="" loading="lazy">
       {{else}}
-      <div class="poster-thumb placeholder">🎬</div>
+      <div class="poster">🎬</div>
       {{end}}
-      <div class="info">
+      <div>
         <strong>{{.Title}}</strong>
         <div class="muted">{{.Year}}{{if eq $.MediaType "series"}} · TV show{{end}}</div>
       </div>
@@ -21,7 +21,7 @@
       <input type="hidden" name="poster" value="{{.Poster}}">
       <input type="hidden" name="imdbid" value="{{.ImdbID}}">
       <input type="hidden" name="type" value="{{$.MediaType}}">
-      <button type="submit">+ Add</button>
+      <button type="submit" class="sm primary">+ Add</button>
     </form>
   </li>
   {{end}}

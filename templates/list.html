@@ -6,140 +6,72 @@
   <title>Movie Night — {{.List.Name}}</title>
   <script src="https://unpkg.com/htmx.org@2.0.4"></script>
   {{template "style"}}
-  <style>
-    main { max-width: none; }
-    /* Selectors are qualified with ul.watched li because the shared list style sets display: flex on those items. */
-    ul.watched li.list-item {
-      display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.5rem;
-      padding: 1rem 0; border-bottom: 1px solid var(--base200, #e5e5e5);
-    }
-    /* Only movies with comments get a comments column. The description always keeps
-       at least 28rem; the comments column takes what's left, up to 24rem. */
-    ul.watched li.list-item.has-comments { grid-template-columns: minmax(28rem, 1fr) minmax(16rem, 24rem); }
-    ul.watched li.list-item:last-child { border-bottom: none; }
-    .list-item-main { display: flex; gap: 1rem; align-items: flex-start; min-width: 0; }
-    .list-item .info { min-width: 0; }
-    .list-item .poster-thumb {
-      width: 4rem; height: 6rem; object-fit: cover; border-radius: 0.375rem;
-      flex-shrink: 0; background: var(--base100);
-      display: flex; align-items: center; justify-content: center; font-size: 1.5rem;
-    }
-    .list-item .title-row { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
-    .card button.add-comment {
-      width: auto; margin: 0; padding: 0.2rem 0.6rem; font-size: 0.8rem; line-height: 1.4;
-      border-radius: 999px; white-space: nowrap; flex-shrink: 0;
-    }
-    .card button.linkish { width: auto; margin: 0; padding: 0; }
-    /* Cap the measure so the description wraps to several lines instead of one wide line. */
-    .list-plot { margin-top: 0.5rem; font-size: 0.9rem; max-width: 70ch; }
-    .list-item .imdb-link { display: inline-block; margin-top: 0.4rem; font-size: 0.85rem; }
-    .list-item .media-toggle { margin-bottom: 0.75rem; }
-    .list-item .item-actions { margin-top: 0.5rem; font-size: 0.85rem; }
-    .list-item .title-row form { margin: 0; }
-    .card button.remove-item {
-      width: auto; margin: 0; padding: 0.2rem 0.6rem; font-size: 0.8rem; line-height: 1.4;
-      border-radius: 999px; white-space: nowrap; background: transparent;
-      color: #e5484d; border: 1px solid #e5484d;
-    }
-    .card button.remove-item:hover { background: #e5484d; color: #fff; }
-    .card button.comment-action:hover { background: var(--base100); }
-    .plex-status {
-      font-size: 0.75rem; padding: 0.15rem 0.5rem; border-radius: 999px; white-space: nowrap;
-      border: 1px solid currentColor;
-    }
-    .plex-status.in { color: #3fb950; }
-    .plex-status.missing { color: #d29922; }
-    .comments { font-size: 0.9rem; min-width: 0; padding-left: 1rem; align-self: stretch; border-left: 2px solid var(--base200, #e5e5e5); }
-    .comments .empty { margin: 0; font-size: 0.85rem; }
-    .comment { margin-bottom: 0.75rem; min-width: 0; }
-    .comment-head { display: flex; align-items: baseline; gap: 0.5rem; flex-wrap: wrap; font-size: 0.85rem; }
-    .comment-head form { display: inline; margin-left: auto; }
-    .card button.comment-action {
-      width: auto; margin: 0; padding: 0.15rem 0.55rem; font-size: 0.75rem; line-height: 1.4;
-      border-radius: 999px; white-space: nowrap; background: transparent;
-    }
-
-    /* Long text is clamped to three lines. Selecting any of it expands it (see script below). */
-    .clamp {
-      margin: 0.25rem 0 0; color: var(--base700); line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere;
-      display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; cursor: text;
-    }
-    .clamp.expanded { display: block; -webkit-line-clamp: unset; overflow: visible; }
-    /* Hovering a clamped comment shows all of it as an overlay, so the rows below don't move. */
-    .comment { position: relative; }
-    .comment .clamp:hover {
-      display: block; -webkit-line-clamp: unset; overflow: visible;
-      position: absolute; left: 0; right: 0; z-index: 5;
-      padding: 0.5rem 0.6rem; border: 1px solid var(--base200, #e5e5e5); border-radius: 0.5rem;
-      background: var(--surface); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
-    }
-    .comment-modal form { display: flex; flex-direction: column; gap: 0.75rem; margin: 0; }
-    .comment-modal textarea { width: 100%; min-height: 6rem; font: inherit; box-sizing: border-box; }
-    .comment-modal .modal-actions { display: flex; gap: 0.5rem; justify-content: flex-end; width: 100%; }
-    .comment-modal .modal-actions button { margin: 0; width: auto; }
-    @media (max-width: 720px) {
-      ul.watched li.list-item, ul.watched li.list-item.has-comments { grid-template-columns: minmax(0, 1fr); }
-      .comments { padding-left: 0; border-left: none; border-top: 1px solid var(--base200, #e5e5e5); padding-top: 0.75rem; }
-    }
-  </style>
 </head>
 <body>
+  {{template "nav" (nav "lists" .Username)}}
   <main>
-    <header class="topbar">
-      <h1>🍿 Movie Night</h1>
+    <a class="crumb" href="/lists">← All lists</a>
+    <div class="page-head" style="margin-top: 0">
       <div>
-        {{template "theme-toggle"}}
-        <span class="muted">hi, {{.Username}}</span>
-        <form class="inline" method="post" action="/logout">
-          <button type="submit" class="linkish">sign out</button>
-        </form>
+        <h1>{{.List.Name}}</h1>
+        <p class="muted sub">
+          <span>by {{.List.OwnerName}}</span>
+          <span class="chip">{{if .List.IsPublic}}Public{{else}}Private{{end}}</span>
+        </p>
       </div>
-    </header>
-
-    <p><a href="/lists">&larr; all lists</a></p>
-
-    <div class="card">
-      <h2>{{.List.Name}}</h2>
-      <p class="muted">by {{.List.OwnerName}} · {{if .List.IsPublic}}public{{else}}private{{end}}</p>
-      {{if $.PlexEnabled}}
-      <p class="muted">
-        {{if .MissingOnly}}Showing only titles that aren't in Plex. <a href="/lists/{{.List.ID}}">Show all</a>
-        {{else}}<a href="/lists/{{.List.ID}}?missing=1">Show only titles not in Plex</a>{{end}}
-      </p>
+      {{if .IsOwner}}
+      <div class="page-actions">
+        <button type="button" onclick="document.getElementById('list-settings').showModal()">⚙ List settings</button>
+      </div>
       {{end}}
-      {{if .Items}}
-      <ul class="watched">
+    </div>
+
+    {{if .PlexEnabled}}
+    <div class="seg" role="navigation" aria-label="Filter titles">
+      <a href="/lists/{{.List.ID}}"{{if not .MissingOnly}} aria-current="page"{{end}}>All titles</a>
+      <a href="/lists/{{.List.ID}}?missing=1"{{if .MissingOnly}} aria-current="page"{{end}}>Not in Plex</a>
+    </div>
+    {{end}}
+
+    {{if .Items}}
+    <div class="card flush">
+      <ul class="items">
         {{range .Items}}
         {{$itemID := .ID}}
         <li class="list-item{{if .Comments}} has-comments{{end}}">
-          <div class="list-item-main">
+          <div class="item-main">
             {{if .Poster}}
-            <img class="poster-thumb" src="{{.Poster}}" alt="" loading="lazy">
+            <img class="poster" src="{{.Poster}}" alt="" loading="lazy">
             {{else}}
-            <div class="poster-thumb placeholder">🎬</div>
+            <div class="poster">🎬</div>
             {{end}}
-            <div class="info">
-              <div class="title-row">
-                <strong>{{.Title}}</strong>{{if .Year}} <span class="muted">({{.Year}})</span>{{end}}{{if eq .MediaType "series"}} <span class="muted">· TV show</span>{{end}}
-                {{if $.PlexEnabled}}
-                <span class="plex-status {{if .InPlex}}in{{else}}missing{{end}}">{{if .InPlex}}In Plex{{else}}Not in Plex{{end}}</span>
-                {{end}}
-                <button type="button" class="add-comment" title="Add a comment on this title"
-                        onclick="document.getElementById('comment-modal-{{$itemID}}').showModal()">+ Comment</button>
-                {{if $.IsOwner}}
-                <form class="inline" method="post" action="/lists/{{$.List.ID}}/items/{{$itemID}}/delete"
-                      data-confirm="Remove “{{.Title}}” from this list?">
-                  <button type="submit" class="remove-item">Remove</button>
-                </form>
-                {{end}}
+            <div class="item-info">
+              <div class="item-head">
+                <div class="item-heading">
+                  <span class="item-title">{{.Title}}{{if .Year}} <span class="year">({{.Year}})</span>{{end}}</span>
+                  {{if eq .MediaType "series"}}<span class="chip">TV show</span>{{end}}
+                  {{if $.PlexEnabled}}<span class="chip {{if .InPlex}}ok{{else}}warn{{end}}">{{if .InPlex}}In Plex{{else}}Not in Plex{{end}}</span>{{end}}
+                </div>
+                <div class="item-actions">
+                  <button type="button" class="sm" title="Add a comment on this title"
+                          onclick="document.getElementById('comment-modal-{{$itemID}}').showModal()">+ Comment</button>
+                  {{if $.IsOwner}}
+                  <form method="post" action="/lists/{{$.List.ID}}/items/{{$itemID}}/delete"
+                        data-confirm="Remove “{{.Title}}” from this list?">
+                    <button type="submit" class="sm danger">Remove</button>
+                  </form>
+                  {{end}}
+                </div>
               </div>
-              <div class="modal-meta">
-                {{if .Rated}}<span class="pill">{{.Rated}}</span>{{end}}
-                {{if .Runtime}}<span class="pill">{{.Runtime}}</span>{{end}}
-                {{if .ImdbRating}}<span class="pill rating">★ {{.ImdbRating}}</span>{{end}}
+              {{if or .Rated .Runtime .ImdbRating}}
+              <div class="chip-row">
+                {{if .Rated}}<span class="chip">{{.Rated}}</span>{{end}}
+                {{if .Runtime}}<span class="chip">{{.Runtime}}</span>{{end}}
+                {{if .ImdbRating}}<span class="chip accent">★ {{.ImdbRating}}</span>{{end}}
               </div>
-              {{if .Genre}}<div class="muted">{{.Genre}}</div>{{end}}
-              {{if .Director}}<div class="muted">Directed by {{.Director}}</div>{{end}}
+              {{end}}
+              {{if .Genre}}<div class="detail">{{.Genre}}</div>{{end}}
+              {{if .Director}}<div class="detail">Directed by {{.Director}}</div>{{end}}
               {{if .Plot}}<p class="clamp list-plot">{{.Plot}}</p>{{end}}
               {{if .ImdbID}}<a class="imdb-link" href="https://www.imdb.com/title/{{.ImdbID}}/" target="_blank" rel="noopener">View on IMDb ↗</a>{{end}}
             </div>
@@ -153,21 +85,23 @@
                 <strong>{{.Username}}</strong>
                 <span class="muted">{{.CreatedAt.Format "Jan 2, 2006"}}</span>
                 {{if eq .UserID $.UserID}}
-                <button type="button" class="comment-action" onclick="document.getElementById('comment-edit-{{.ID}}').showModal()">Edit</button>
-                <form method="post" action="/lists/{{$.List.ID}}/comments/{{.ID}}/delete"
-                      data-confirm="Delete this comment?">
-                  <button type="submit" class="comment-action remove-item">Delete</button>
-                </form>
+                <div class="comment-actions">
+                  <button type="button" class="text" onclick="document.getElementById('comment-edit-{{.ID}}').showModal()">Edit</button>
+                  <form method="post" action="/lists/{{$.List.ID}}/comments/{{.ID}}/delete"
+                        data-confirm="Delete this comment?">
+                    <button type="submit" class="text danger">Delete</button>
+                  </form>
+                </div>
                 {{end}}
               </div>
               <p class="clamp">{{.Body}}</p>
               {{if eq .UserID $.UserID}}
-              <dialog id="comment-edit-{{.ID}}" class="movie-modal comment-modal" onclick="if (event.target === this) this.close()">
+              <dialog id="comment-edit-{{.ID}}" class="modal" onclick="if (event.target === this) this.close()">
                 <div class="modal-body">
                   <h3>Edit your comment</h3>
-                  <form method="post" action="/lists/{{$.List.ID}}/comments/{{.ID}}/update">
-                    <textarea name="body" maxlength="500" required>{{.Body}}</textarea>
-                    <div class="modal-actions">
+                  <form class="stack" method="post" action="/lists/{{$.List.ID}}/comments/{{.ID}}/update" style="margin-top: 1rem">
+                    <textarea name="body" maxlength="500" required aria-label="Comment">{{.Body}}</textarea>
+                    <div class="modal-actions" style="margin-top: 0">
                       <button type="button" onclick="this.closest('dialog').close()">Cancel</button>
                       <button type="submit" class="primary">Save</button>
                     </div>
@@ -180,12 +114,12 @@
           </div>
           {{end}}
 
-          <dialog id="comment-modal-{{$itemID}}" class="movie-modal comment-modal" onclick="if (event.target === this) this.close()">
+          <dialog id="comment-modal-{{$itemID}}" class="modal" onclick="if (event.target === this) this.close()">
             <div class="modal-body">
               <h3>Comment on {{.Title}}</h3>
-              <form method="post" action="/lists/{{$.List.ID}}/items/{{$itemID}}/comments">
-                <textarea name="body" maxlength="500" required placeholder="e.g. We should get the director's cut"></textarea>
-                <div class="modal-actions">
+              <form class="stack" method="post" action="/lists/{{$.List.ID}}/items/{{$itemID}}/comments" style="margin-top: 1rem">
+                <textarea name="body" maxlength="500" required placeholder="e.g. We should get the director's cut" aria-label="Comment"></textarea>
+                <div class="modal-actions" style="margin-top: 0">
                   <button type="button" onclick="this.closest('dialog').close()">Cancel</button>
                   <button type="submit" class="primary">Post comment</button>
                 </div>
@@ -195,100 +129,75 @@
         </li>
         {{end}}
       </ul>
-      {{else}}
-      <p class="muted">This list is empty.</p>
-      {{end}}
     </div>
-
-    {{if .IsOwner}}
-    <div class="card">
-      <h2>Add a movie or TV show</h2>
-      <div class="media-toggle">
-        <label><input type="radio" name="type" value="movie" checked
-               hx-get="/lists/{{.List.ID}}/search" hx-trigger="change" hx-include="#list-title-input" hx-target="#list-search-results"> Movie</label>
-        <label><input type="radio" name="type" value="series"
-               hx-get="/lists/{{.List.ID}}/search" hx-trigger="change" hx-include="#list-title-input" hx-target="#list-search-results"> TV show</label>
-      </div>
-      <input id="list-title-input" type="text" name="title" placeholder="Search…" maxlength="200" autocomplete="off"
-             hx-get="/lists/{{.List.ID}}/search" hx-trigger="input changed delay:400ms" hx-include="[name='type']:checked"
-             hx-target="#list-search-results" hx-sync="this:replace">
-      <div id="list-search-results"></div>
-    </div>
-
-    <div class="card">
-      <h2>Not listed? Add by title</h2>
-      <form method="post" action="/lists/{{.List.ID}}/items">
-        <label for="item-type">Type</label>
-        <select id="item-type" name="type">
-          <option value="movie">Movie</option>
-          <option value="series">TV show</option>
-        </select>
-        <label for="item-title">Title</label>
-        <input id="item-title" type="text" name="title" maxlength="200" required>
-        <label for="item-year">Year</label>
-        <input id="item-year" type="text" name="year" maxlength="20">
-        <button type="submit" class="primary">Add</button>
-      </form>
-    </div>
-
-    <div class="card">
-      <h2>Edit list</h2>
-      <form method="post" action="/lists/{{.List.ID}}/update">
-        <label for="list-name">Name</label>
-        <input id="list-name" type="text" name="name" maxlength="100" required value="{{.List.Name}}">
-        <label><input type="checkbox" name="public" {{if .List.IsPublic}}checked{{end}}> Public — visible to everyone signed in</label>
-        <button type="submit">Save changes</button>
-      </form>
-    </div>
-
-    <div class="card">
-      <h2>Delete list</h2>
-      <p class="muted">This permanently removes the list and its movies.</p>
-      <form method="post" action="/lists/{{.List.ID}}/delete"
-            data-confirm="Delete “{{.List.Name}}”? This can't be undone.">
-        <button type="submit" class="danger">Delete list</button>
-      </form>
+    {{else}}
+    <div class="empty">
+      {{if .MissingOnly}}<strong>Everything here is in Plex</strong><a href="/lists/{{.List.ID}}">Show all titles</a>
+      {{else}}<strong>This list is empty</strong>{{if .IsOwner}}Add a movie or TV show below.{{else}}Nothing has been added yet.{{end}}{{end}}
     </div>
     {{end}}
-  </main>
-  <dialog id="confirm-dialog" class="movie-modal confirm-modal">
-    <div class="modal-body">
-      <p id="confirm-message" class="confirm-message"></p>
-      <div class="confirm-actions">
-        <button type="button" id="confirm-cancel">Cancel</button>
-        <button type="button" id="confirm-ok" class="danger">Delete</button>
+
+    {{if .IsOwner}}
+    <section class="card flush">
+      <div class="card-head">
+        <h2>Add to this list</h2>
+        <div class="seg" role="radiogroup" aria-label="Type">
+          <label><input type="radio" name="type" value="movie" checked
+                 hx-get="/lists/{{.List.ID}}/search" hx-trigger="change" hx-include="#list-title-input" hx-target="#list-search-results"><span>Movies</span></label>
+          <label><input type="radio" name="type" value="series"
+                 hx-get="/lists/{{.List.ID}}/search" hx-trigger="change" hx-include="#list-title-input" hx-target="#list-search-results"><span>TV shows</span></label>
+        </div>
       </div>
-    </div>
-  </dialog>
+      <div class="card-body">
+        <input id="list-title-input" type="text" name="title" placeholder="Search by title…" maxlength="200" autocomplete="off" aria-label="Search by title"
+               hx-get="/lists/{{.List.ID}}/search" hx-trigger="input changed delay:400ms" hx-include="[name='type']:checked"
+               hx-target="#list-search-results" hx-sync="this:replace">
+        <div id="list-search-results"></div>
+
+        <details class="manual">
+          <summary>Can't find it? Add by title</summary>
+          <form class="form-row" method="post" action="/lists/{{.List.ID}}/items">
+            <label class="field" style="flex: 0 0 9rem"><span>Type</span>
+              <select name="type">
+                <option value="movie">Movie</option>
+                <option value="series">TV show</option>
+              </select></label>
+            <label class="field" style="flex: 2 1 12rem"><span>Title</span>
+              <input type="text" name="title" maxlength="200" required></label>
+            <label class="field" style="flex: 0 0 7rem; min-width: 6rem"><span>Year</span>
+              <input type="text" name="year" maxlength="20"></label>
+            <button type="submit" class="primary">Add</button>
+          </form>
+        </details>
+      </div>
+    </section>
+
+    <dialog id="list-settings" class="modal" onclick="if (event.target === this) this.close()">
+      <div class="modal-body">
+        <h3>List settings</h3>
+        <form class="stack" method="post" action="/lists/{{.List.ID}}/update" style="margin-top: 1rem">
+          <label class="field"><span>Name</span>
+            <input type="text" name="name" maxlength="100" required value="{{.List.Name}}"></label>
+          <label class="check"><input type="checkbox" name="public"{{if .List.IsPublic}} checked{{end}}> Public — visible to everyone signed in</label>
+          <div class="modal-actions" style="margin-top: 0">
+            <button type="button" onclick="this.closest('dialog').close()">Cancel</button>
+            <button type="submit" class="primary">Save changes</button>
+          </div>
+        </form>
+        <div class="modal-section">
+          <h3 style="font-size: 1rem">Delete this list</h3>
+          <p class="muted">This permanently removes the list and everything in it.</p>
+          <form method="post" action="/lists/{{.List.ID}}/delete" style="margin-top: 0.9rem"
+                data-confirm="Delete “{{.List.Name}}”? This can't be undone.">
+            <button type="submit" class="danger">Delete list</button>
+          </form>
+        </div>
+      </div>
+    </dialog>
+    {{end}}
+  </main>
+  {{template "confirm"}}
   <script>
-    // Forms with data-confirm ask first in the shared dialog. The form submits
-    // only after OK; the flag lets the resubmitted form skip the prompt.
-    (function () {
-      var dialog = document.getElementById("confirm-dialog");
-      var pending = null;
-      document.querySelectorAll("form[data-confirm]").forEach(function (form) {
-        form.addEventListener("submit", function (e) {
-          if (form.dataset.confirmed) return;
-          e.preventDefault();
-          pending = form;
-          document.getElementById("confirm-message").textContent = form.dataset.confirm;
-          dialog.showModal();
-        });
-      });
-      document.getElementById("confirm-ok").addEventListener("click", function () {
-        if (!pending) return;
-        pending.dataset.confirmed = "1";
-        dialog.close();
-        pending.requestSubmit();
-      });
-      document.getElementById("confirm-cancel").addEventListener("click", function () {
-        pending = null;
-        dialog.close();
-      });
-      dialog.addEventListener("click", function (e) {
-        if (e.target === dialog) dialog.close();
-      });
-    })();
     // Comments and descriptions are clamped to three lines. Highlighting any part
     // of one shows all of it, and it collapses again once the selection moves on.
     document.addEventListener("selectionchange", function () {

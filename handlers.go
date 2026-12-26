@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -644,9 +645,23 @@ func (a *App) deleteListItem(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, fmt.Sprintf("/lists/%d", list.ID), http.StatusSeeOther)
 }
 
+// navData feeds the shared top navigation.
+type navData struct {
+	Active   string // "lists" or "plex"
+	Username string
+	Initial  string // first letter of the username, for the avatar
+}
+
+// newNav is exposed to templates as "nav".
+func newNav(active, username string) navData {
+	initial, _ := utf8.DecodeRuneInString(username)
+	return navData{Active: active, Username: username, Initial: strings.ToUpper(string(initial))}
+}
+
 // --- plex ---
 
 type plexData struct {
+	Username   string
 	Enabled    bool
 	ReturnPath string // page to come back to after saving the library filter
 	Libraries  []PlexLibrary
@@ -664,7 +679,12 @@ type plexData struct {
 // query loads nothing: search is for finding a title, and the gallery is the
 // way to browse everything.
 func (a *App) plexLibraryData(r *http.Request, browseAll bool) (plexData, error) {
-	data := plexData{Enabled: a.plex != nil, Query: strings.TrimSpace(r.FormValue("q")), ReturnPath: "/plex"}
+	data := plexData{
+		Username:   currentUser(r).Username,
+		Enabled:    a.plex != nil,
+		Query:      strings.TrimSpace(r.FormValue("q")),
+		ReturnPath: "/plex",
+	}
 	if browseAll {
 		data.ReturnPath = "/plex/gallery"
 	}

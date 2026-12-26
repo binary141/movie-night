@@ -32,7 +32,7 @@ func main() {
 		port = "3411"
 	}
 
-	tmpl := template.Must(template.ParseFS(templateFS, "templates/*.html"))
+	tmpl := template.Must(template.New("").Funcs(template.FuncMap{"nav": newNav}).ParseFS(templateFS, "templates/*.html"))
 
 	pool := mustConnect(dbURL)
 	defer pool.Close()

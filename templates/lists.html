@@ -7,43 +7,56 @@
   {{template "style"}}
 </head>
 <body>
+  {{template "nav" (nav "lists" .Username)}}
   <main>
-    <header class="topbar">
-      <h1>🍿 Movie Night</h1>
+    <div class="page-head">
       <div>
-        {{template "theme-toggle"}}
-        <span class="muted">hi, {{.Username}}</span>
-        <form class="inline" method="post" action="/logout">
-          <button type="submit" class="linkish">sign out</button>
-        </form>
+        <h1>Lists</h1>
+        <p class="muted sub">Your lists, plus public lists from friends.</p>
       </div>
-    </header>
-
-    <p><a href="/plex">My Plex library</a></p>
-
-    <div class="card">
-      <h2>Lists</h2>
-      {{range .Lists}}
-      <ul class="watched">
-        <li>
-          <a href="/lists/{{.ID}}">{{.Name}}</a>
-          <span class="muted">{{if eq .OwnerID $.UserID}}yours{{else}}by {{.OwnerName}}{{end}}{{if .IsPublic}} · public{{end}}</span>
-        </li>
-      </ul>
-      {{else}}
-      <p class="muted">No lists yet. Create one below, or ask friends to make a public one.</p>
-      {{end}}
+      <div class="page-actions">
+        <button type="button" class="primary" onclick="document.getElementById('new-list').showModal()">+ New list</button>
+      </div>
     </div>
 
-    <div class="card">
-      <h2>New list</h2>
-      <form method="post" action="/lists">
-        <label for="list-name">Name</label>
-        <input id="list-name" type="text" name="name" maxlength="100" required>
-        <label><input type="checkbox" name="public"> Public — visible to everyone signed in</label>
-        <button type="submit" class="primary">Create list</button>
+    {{if .Lists}}
+    <div class="card flush">
+      <ul class="rows">
+        {{range .Lists}}
+        <li>
+          <a class="row" href="/lists/{{.ID}}">
+            <span class="row-title">{{.Name}}</span>
+            <span class="row-meta">
+              {{if eq .OwnerID $.UserID}}<span class="chip accent">Yours</span>{{else}}<span class="muted">by {{.OwnerName}}</span>{{end}}
+              <span class="chip">{{if .IsPublic}}Public{{else}}Private{{end}}</span>
+              <span class="row-chevron" aria-hidden="true">›</span>
+            </span>
+          </a>
+        </li>
+        {{end}}
+      </ul>
+    </div>
+    {{else}}
+    <div class="empty">
+      <strong>No lists yet</strong>
+      Create one, or ask friends to make a public list.
+    </div>
+    {{end}}
+  </main>
+
+  <dialog id="new-list" class="modal" onclick="if (event.target === this) this.close()">
+    <div class="modal-body">
+      <h3>New list</h3>
+      <form class="stack" method="post" action="/lists" style="margin-top: 1rem">
+        <label class="field"><span>Name</span>
+          <input type="text" name="name" maxlength="100" required autofocus placeholder="e.g. Friday picks"></label>
+        <label class="check"><input type="checkbox" name="public"> Public — visible to everyone signed in</label>
+        <div class="modal-actions" style="margin-top: 0.25rem">
+          <button type="button" onclick="this.closest('dialog').close()">Cancel</button>
+          <button type="submit" class="primary">Create list</button>
+        </div>
       </form>
     </div>
-  </main>
+  </dialog>
 </body>
 </html>

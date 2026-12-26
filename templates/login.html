@@ -7,35 +7,34 @@
   {{template "style"}}
 </head>
 <body>
-  <main>
-    <header class="topbar">
-      <h1>🍿 Movie Night</h1>
-      {{template "theme-toggle"}}
-    </header>
+  <main class="narrow">
+    <div class="auth-brand"><span class="brand">🍿 Movie Night</span></div>
 
-    {{if .Error}}<div class="error">{{.Error}}</div>{{end}}
+    {{if .Error}}<div class="error" role="alert">{{.Error}}</div>{{end}}
 
     <div class="card">
       <h2>Sign in</h2>
-      <form method="post" action="/login">
-        <label for="login-username">Username</label>
-        <input id="login-username" type="text" name="username" required autofocus>
-        <label for="login-password">Password</label>
-        <input id="login-password" type="password" name="password" required>
-        <button type="submit" class="primary">Sign in</button>
+      <form class="stack" method="post" action="/login">
+        <label class="field"><span>Username</span>
+          <input type="text" name="username" required autofocus autocomplete="username"></label>
+        <label class="field"><span>Password</span>
+          <input type="password" name="password" required autocomplete="current-password"></label>
+        <button type="submit" class="primary block">Sign in</button>
       </form>
     </div>
 
     <div class="card">
-      <h2>New here? Create an account</h2>
-      <form method="post" action="/register">
-        <label for="reg-username">Username</label>
-        <input id="reg-username" type="text" name="username" maxlength="50" required>
-        <label for="reg-password">Password <span class="muted">(4+ characters)</span></label>
-        <input id="reg-password" type="password" name="password" minlength="4" required>
-        <button type="submit">Create account</button>
+      <h2>New here?</h2>
+      <p class="muted" style="margin-bottom: 1rem">Create an account to start your own lists.</p>
+      <form class="stack" method="post" action="/register">
+        <label class="field"><span>Username</span>
+          <input type="text" name="username" maxlength="50" required autocomplete="username"></label>
+        <label class="field"><span>Password <span class="muted">(4+ characters)</span></span>
+          <input type="password" name="password" minlength="4" required autocomplete="new-password"></label>
+        <button type="submit" class="block">Create account</button>
       </form>
     </div>
   </main>
+  <div style="position: fixed; top: 0.75rem; right: 0.75rem">{{template "theme-toggle"}}</div>
 </body>
 </html>

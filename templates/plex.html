@@ -5,123 +5,72 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Movie Night — Plex search</title>
   {{template "style"}}
-  <style>
-    .plex-result { display: flex; gap: 1rem; align-items: flex-start; }
-    .plex-info { min-width: 0; }
-    .plex-poster {
-      width: 4.5rem; height: 6.75rem; object-fit: cover; border-radius: 0.375rem; flex-shrink: 0;
-      background: var(--base100); display: flex; align-items: center; justify-content: center; font-size: 1.5rem;
-    }
-    .plex-summary {
-      margin: 0.5rem 0 0; color: var(--base700); font-size: 0.9rem; line-height: 1.45; max-width: 70ch;
-      display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
-    }
-    .plex-result .modal-meta { margin: 0.35rem 0; }
-    .library-tags { display: flex; flex-wrap: wrap; gap: 0.3rem; margin-top: 0.3rem; }
-    .library-tag {
-      font-size: 0.7rem; padding: 0.1rem 0.45rem; border-radius: 999px; white-space: nowrap;
-      background: var(--base100); color: var(--base700); border: 1px solid var(--base300);
-    }
-    .library-tag.duplicate { color: #d29922; border-color: #d29922; }
-    .plex-search-row { display: flex; gap: 0.75rem; align-items: center; margin-bottom: 1rem; }
-    .plex-search { display: flex; gap: 0.75rem; flex: 1; min-width: 0; }
-    .card .plex-search button { flex-shrink: 0; width: auto; margin-top: 0; }
-    .card .filter-open { flex-shrink: 0; width: auto; margin-top: 0; }
-    .filter-modal form { display: flex; flex-direction: column; gap: 0.75rem; margin: 0; }
-    .filter-modal .library-checks { display: flex; flex-direction: column; gap: 0.5rem; max-height: 50vh; overflow-y: auto; }
-    .filter-modal .library-check { display: flex; align-items: center; gap: 0.5rem; margin: 0; cursor: pointer; }
-    .filter-modal .modal-actions { display: flex; gap: 0.5rem; justify-content: flex-end; }
-    .filter-modal .modal-actions button { margin: 0; width: auto; }
-  </style>
 </head>
 <body>
+  {{template "nav" (nav "plex" .Username)}}
   <main>
-    <header class="topbar">
-      <h1>🍿 Movie Night</h1>
-      <div>
-        {{template "theme-toggle"}}
-        <form class="inline" method="post" action="/logout">
-          <button type="submit" class="linkish">sign out</button>
-        </form>
-      </div>
-    </header>
-
-    <p><a href="/lists">&larr; all lists</a></p>
-
+    {{template "plex-head" .}}
     {{if not .Enabled}}
-    <div class="card">
-      <h2>Plex search</h2>
-      <p class="muted">Plex isn't set up. Add <code>PLEX_URL</code> and <code>PLEX_TOKEN</code> to <code>.env</code> and restart.</p>
+    {{template "plex-disabled"}}
+    {{else}}
+    {{template "plex-toolbar" .}}
+
+    {{if not .Query}}
+    <div class="empty">
+      <strong>Search your library</strong>
+      Type a title above, or <a href="/plex/gallery">browse the gallery</a>.
     </div>
     {{else}}
-    <div class="card">
-      <h2>Search Plex</h2>
-      <p class="muted">
-        {{if .HasSynced}}Last synced {{.LastSynced.Format "Jan 2, 2006 3:04 PM"}}.{{else}}Not synced yet.{{end}}
-        Search uses the last sync, so sync again after adding things to Plex.
-      </p>
-      <form method="post" action="/plex/sync">
-        <button type="submit" class="primary">Sync from Plex</button>
-      </form>
-      <p><a href="/plex/gallery">Browse the gallery →</a></p>
-    </div>
-
-    <div class="card">
-      <div class="plex-search-row">
-        <form method="get" action="/plex" class="plex-search">
-          <input type="text" name="q" value="{{.Query}}" placeholder="Search by title…" maxlength="200" autocomplete="off" autofocus>
-          <button type="submit" class="primary">Search</button>
-        </form>
-        {{template "plex-filter" .}}
-      </div>
-
-      {{if not .Query}}
-      <p class="muted">Type a title to search. To browse everything, open the <a href="/plex/gallery">gallery</a>.</p>
-      {{else}}
-      <h2>Movies <span class="muted">({{len .Movies}})</span></h2>
-      {{if .Movies}}
-      <ul class="watched">
-        {{range .Movies}}{{template "plex-item" .}}{{end}}
+    <h2 class="section-title">Movies <span class="chip">{{len .Movies}}</span></h2>
+    {{if .Movies}}
+    <div class="card flush">
+      <ul class="rows">
+        {{range .Movies}}<li>{{template "plex-item" .}}</li>{{end}}
       </ul>
-      {{else}}
-      <p class="muted">No movies match “{{.Query}}”.</p>
-      {{end}}
-
-      <h2>TV shows <span class="muted">({{len .Shows}})</span></h2>
-      {{if .Shows}}
-      <ul class="watched">
-        {{range .Shows}}{{template "plex-item" .}}{{end}}
-      </ul>
-      {{else}}
-      <p class="muted">No TV shows match “{{.Query}}”.</p>
-      {{end}}
-      {{end}}
     </div>
+    {{else}}
+    <p class="muted">No movies match “{{.Query}}”.</p>
+    {{end}}
+
+    <h2 class="section-title">TV shows <span class="chip">{{len .Shows}}</span></h2>
+    {{if .Shows}}
+    <div class="card flush">
+      <ul class="rows">
+        {{range .Shows}}<li>{{template "plex-item" .}}</li>{{end}}
+      </ul>
+    </div>
+    {{else}}
+    <p class="muted">No TV shows match “{{.Query}}”.</p>
+    {{end}}
+
+    {{if .Truncated}}
+    <p class="muted" style="margin-top: 1rem">Showing the first {{.Limit}} titles. Narrow the search to find more.</p>
+    {{end}}
+    {{end}}
     {{end}}
   </main>
 </body>
 </html>
 {{define "plex-item"}}
-<li class="plex-result">
+<div class="row plex-result">
   {{if .Thumb}}
-  <img class="plex-poster" src="/plex/thumb/{{.RatingKey}}" alt="" loading="lazy">
+  <img class="poster" src="/plex/thumb/{{.RatingKey}}" alt="" loading="lazy">
   {{else}}
-  <div class="plex-poster placeholder">🎬</div>
+  <div class="poster">🎬</div>
   {{end}}
   <div class="plex-info">
-    <strong>{{.Title}}</strong>{{if .Year}} <span class="muted">({{.Year}})</span>{{end}}
-    <div class="modal-meta">
-      {{if .ContentRating}}<span class="pill">{{.ContentRating}}</span>{{end}}
-      {{if .Runtime}}<span class="pill">{{.Runtime}}</span>{{end}}
-      {{if .Rating}}<span class="pill rating">★ {{.Rating}}</span>{{end}}
+    <div class="title">{{.Title}}{{if .Year}} <span class="year">({{.Year}})</span>{{end}}</div>
+    {{if or .ContentRating .Runtime .Rating}}
+    <div class="chip-row">
+      {{if .ContentRating}}<span class="chip">{{.ContentRating}}</span>{{end}}
+      {{if .Runtime}}<span class="chip">{{.Runtime}}</span>{{end}}
+      {{if .Rating}}<span class="chip accent">★ {{.Rating}}</span>{{end}}
     </div>
+    {{end}}
     {{if .Genres}}<div class="muted">{{.Genres}}</div>{{end}}
     {{if .Director}}<div class="muted">Directed by {{.Director}}</div>{{end}}
     {{if .Summary}}<p class="plex-summary">{{.Summary}}</p>{{end}}
-    <div class="library-tags">
-      {{range .Libraries}}<span class="library-tag">{{.}}</span>{{end}}
-      {{if gt (len .Libraries) 1}}<span class="library-tag duplicate">duplicate</span>{{end}}
-    </div>
+    {{template "library-chips" .}}
   </div>
-</li>
+</div>
 {{end}}
