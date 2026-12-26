@@ -17,6 +17,7 @@
         <p class="muted sub">
           <span>by {{.List.OwnerName}}</span>
           <span class="chip">{{if .List.IsPublic}}Public{{else}}Private{{end}}</span>
+          {{if not .IsOwner}}<span class="chip accent">{{if .CanEdit}}You can edit{{else}}View only{{end}}</span>{{end}}
         </p>
       </div>
       {{if .IsOwner}}
@@ -55,7 +56,7 @@
                 <div class="item-actions">
                   <button type="button" class="sm" title="Add a comment on this title"
                           onclick="document.getElementById('comment-modal-{{$itemID}}').showModal()">+ Comment</button>
-                  {{if $.IsOwner}}
+                  {{if $.CanEdit}}
                   <form method="post" action="/lists/{{$.List.ID}}/items/{{$itemID}}/delete"
                         data-confirm="Remove “{{.Title}}” from this list?">
                     <button type="submit" class="sm danger">Remove</button>
@@ -133,11 +134,11 @@
     {{else}}
     <div class="empty">
       {{if .MissingOnly}}<strong>Everything here is in Plex</strong><a href="/lists/{{.List.ID}}">Show all titles</a>
-      {{else}}<strong>This list is empty</strong>{{if .IsOwner}}Add a movie or TV show below.{{else}}Nothing has been added yet.{{end}}{{end}}
+      {{else}}<strong>This list is empty</strong>{{if .CanEdit}}Add a movie or TV show below.{{else}}Nothing has been added yet.{{end}}{{end}}
     </div>
     {{end}}
 
-    {{if .IsOwner}}
+    {{if .CanEdit}}
     <section class="card flush">
       <div class="card-head">
         <h2>Add to this list</h2>
@@ -171,7 +172,9 @@
         </details>
       </div>
     </section>
+    {{end}}
 
+    {{if .IsOwner}}
     <dialog id="list-settings" class="modal" onclick="if (event.target === this) this.close()">
       <div class="modal-body">
         <h3>List settings</h3>
@@ -185,6 +188,41 @@
           </div>
         </form>
         <div class="modal-section">
+          <h3 style="font-size: 1rem">Sharing</h3>
+          <p class="muted">Viewers can read the list and comment. Editors can also add and remove titles.</p>
+          {{if .MemberError}}<div class="error" role="alert" style="margin: 0.9rem 0 0">{{.MemberError}}</div>{{end}}
+          {{if .Members}}
+          <ul class="members">
+            {{range .Members}}
+            <li class="member">
+              <span class="member-name">{{.Username}}</span>
+              <form method="post" action="/lists/{{$.List.ID}}/members">
+                <input type="hidden" name="username" value="{{.Username}}">
+                <select name="role" aria-label="Role for {{.Username}}" onchange="this.form.requestSubmit()">
+                  <option value="viewer"{{if eq .Role "viewer"}} selected{{end}}>Viewer</option>
+                  <option value="editor"{{if eq .Role "editor"}} selected{{end}}>Editor</option>
+                </select>
+              </form>
+              <form method="post" action="/lists/{{$.List.ID}}/members/{{.UserID}}/delete"
+                    data-confirm="Stop sharing this list with {{.Username}}?">
+                <button type="submit" class="text danger">Remove</button>
+              </form>
+            </li>
+            {{end}}
+          </ul>
+          {{end}}
+          <form class="form-row" method="post" action="/lists/{{.List.ID}}/members" style="margin-top: 0.9rem">
+            <label class="field"><span>Share with</span>
+              <input type="text" name="username" maxlength="50" required placeholder="Username" autocomplete="off"
+                     list="user-suggestions" hx-get="/lists/{{.List.ID}}/member-candidates"
+                     hx-trigger="input changed delay:200ms" hx-target="#user-suggestions" hx-swap="innerHTML" hx-sync="this:replace">
+              <datalist id="user-suggestions"></datalist></label>
+            <label class="field" style="flex: 0 0 7.5rem; min-width: 7.5rem"><span>Role</span>
+              <select name="role"><option value="viewer">Viewer</option><option value="editor">Editor</option></select></label>
+            <button type="submit">Share</button>
+          </form>
+        </div>
+        <div class="modal-section">
           <h3 style="font-size: 1rem">Delete this list</h3>
           <p class="muted">This permanently removes the list and everything in it.</p>
           <form method="post" action="/lists/{{.List.ID}}/delete" style="margin-top: 0.9rem"
@@ -197,6 +235,9 @@
     {{end}}
   </main>
   {{template "confirm"}}
+  {{if .MemberError}}
+  <script>document.getElementById('list-settings').showModal();</script>
+  {{end}}
   <script>
     // Comments and descriptions are clamped to three lines. Highlighting any part
     // of one shows all of it, and it collapses again once the selection moves on.
@@ -210,3 +251,4 @@
   </script>
 </body>
 </html>
+{{define "user-suggestions"}}{{range .}}<option value="{{.}}"></option>{{end}}{{end}}

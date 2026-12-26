@@ -95,7 +95,7 @@ func (a *App) register(w http.ResponseWriter, r *http.Request) {
 	username := strings.TrimSpace(r.FormValue("username"))
 	password := r.FormValue("password")
 
-	if username == "" || len(username) > 50 {
+	if username == "" || len(username) > maxUsernameLen {
 		w.WriteHeader(http.StatusBadRequest)
 		a.render(w, "login.html", loginData{Error: "Username must be 1-50 characters."})
 		return
@@ -288,6 +288,7 @@ const (
 	maxFilmTitleLen = 200
 	maxYearLen      = 20
 	maxPosterLen    = 500
+	maxUsernameLen  = 50
 	maxImdbIDLen    = 20
 	maxCommentLen   = 500
 )
@@ -305,6 +306,9 @@ type listData struct {
 	Username    string
 	List        List
 	IsOwner     bool
+	CanEdit     bool         // owner or editor: may add and remove titles
+	Members     []ListMember // only loaded for the owner
+	MemberError string
 	Items       []ListItem
 	PlexEnabled bool
 	MissingOnly bool
@@ -335,15 +339,30 @@ func (a *App) createList(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, fmt.Sprintf("/lists/%d", id), http.StatusSeeOther)
 }
 
-// canViewList reports whether userID may see the list: its owner always, and
-// any signed-in user when it is public.
-func canViewList(list List, userID int) bool {
-	return list.IsPublic || list.OwnerID == userID
+// roleRank orders roles so a handler can ask for "at least editor".
+var roleRank = map[string]int{roleViewer: 1, roleEditor: 2, roleOwner: 3}
+
+// listAccess returns the user's role on the list: owner, their shared role, or
+// viewer for a public list. Empty means no access.
+func (a *App) listAccess(ctx context.Context, list List, userID int) (string, error) {
+	if list.OwnerID == userID {
+		return roleOwner, nil
+	}
+	role, err := a.store.ListMemberRole(ctx, list.ID, userID)
+	if err != nil || role != "" {
+		return role, err
+	}
+	if list.IsPublic {
+		return roleViewer, nil
+	}
+	return "", nil
 }
 
-// loadViewableList loads a list the current user may see. Private lists of
-// other people look exactly like missing ones.
-func (a *App) loadViewableList(w http.ResponseWriter, r *http.Request) (List, bool) {
+// loadList loads the list in the request path for a user who needs at least
+// the given role. Lists the user can't see look exactly like missing ones (404);
+// a user who can see the list but lacks the role gets 403. On success the
+// returned list has Access set.
+func (a *App) loadList(w http.ResponseWriter, r *http.Request, need string) (List, bool) {
 	listID, err := strconv.Atoi(r.PathValue("id"))
 	if err != nil {
 		http.Error(w, "bad list id", http.StatusBadRequest)
@@ -358,8 +377,17 @@ func (a *App) loadViewableList(w http.ResponseWriter, r *http.Request) (List, bo
 		a.serverError(w, err)
 		return List{}, false
 	}
-	if !canViewList(list, currentUser(r).ID) {
+	list.Access, err = a.listAccess(r.Context(), list, currentUser(r).ID)
+	if err != nil {
+		a.serverError(w, err)
+		return List{}, false
+	}
+	if list.Access == "" {
 		http.NotFound(w, r)
+		return List{}, false
+	}
+	if roleRank[list.Access] < roleRank[need] {
+		http.Error(w, "you don't have permission to change this list", http.StatusForbidden)
 		return List{}, false
 	}
 	return list, true
@@ -367,7 +395,7 @@ func (a *App) loadViewableList(w http.ResponseWriter, r *http.Request) (List, bo
 
 // listPage shows a list to anyone who may view it, with each item's comments.
 func (a *App) listPage(w http.ResponseWriter, r *http.Request) {
-	list, ok := a.loadViewableList(w, r)
+	list, ok := a.loadList(w, r, roleViewer)
 	if !ok {
 		return
 	}
@@ -415,13 +443,22 @@ func (a *App) listPage(w http.ResponseWriter, r *http.Request) {
 	data.UserID = user.ID
 	data.Username = user.Username
 	data.List = list
-	data.IsOwner = list.OwnerID == user.ID
+	data.IsOwner = list.Access == roleOwner
+	data.CanEdit = roleRank[list.Access] >= roleRank[roleEditor]
+	data.MemberError = memberErrors[r.URL.Query().Get("member_error")]
+	if data.IsOwner {
+		data.Members, err = a.store.ListMembers(r.Context(), list.ID)
+		if err != nil {
+			a.serverError(w, err)
+			return
+		}
+	}
 	data.Items = items
 	a.render(w, "list.html", data)
 }
 
 func (a *App) addListComment(w http.ResponseWriter, r *http.Request) {
-	list, ok := a.loadViewableList(w, r)
+	list, ok := a.loadList(w, r, roleViewer)
 	if !ok {
 		return
 	}
@@ -501,32 +538,8 @@ func (a *App) deleteListComment(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, fmt.Sprintf("/lists/%d", listID), http.StatusSeeOther)
 }
 
-// loadOwnedList loads a list for a mutating request. Only the owner may change
-// a list, so the handler maps the returned status to a response.
-func (a *App) loadOwnedList(w http.ResponseWriter, r *http.Request) (List, bool) {
-	listID, err := strconv.Atoi(r.PathValue("id"))
-	if err != nil {
-		http.Error(w, "bad list id", http.StatusBadRequest)
-		return List{}, false
-	}
-	list, err := a.store.GetList(r.Context(), listID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		http.NotFound(w, r)
-		return List{}, false
-	}
-	if err != nil {
-		a.serverError(w, err)
-		return List{}, false
-	}
-	if list.OwnerID != currentUser(r).ID {
-		http.Error(w, "only the list owner can change it", http.StatusForbidden)
-		return List{}, false
-	}
-	return list, true
-}
-
 func (a *App) updateList(w http.ResponseWriter, r *http.Request) {
-	list, ok := a.loadOwnedList(w, r)
+	list, ok := a.loadList(w, r, roleOwner)
 	if !ok {
 		return
 	}
@@ -544,7 +557,7 @@ func (a *App) updateList(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) deleteList(w http.ResponseWriter, r *http.Request) {
-	list, ok := a.loadOwnedList(w, r)
+	list, ok := a.loadList(w, r, roleOwner)
 	if !ok {
 		return
 	}
@@ -564,10 +577,10 @@ type listSearchData struct {
 	Message   string
 }
 
-// listSearch renders OMDb matches for the list's add-a-movie box. Only the
-// owner can add, so only the owner gets results.
+// listSearch renders OMDb matches for the list's add-a-movie box. Only people
+// who can add titles get results.
 func (a *App) listSearch(w http.ResponseWriter, r *http.Request) {
-	list, ok := a.loadOwnedList(w, r)
+	list, ok := a.loadList(w, r, roleEditor)
 	if !ok {
 		return
 	}
@@ -602,7 +615,7 @@ func (a *App) listSearch(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) addListItem(w http.ResponseWriter, r *http.Request) {
-	list, ok := a.loadOwnedList(w, r)
+	list, ok := a.loadList(w, r, roleEditor)
 	if !ok {
 		return
 	}
@@ -629,7 +642,7 @@ func (a *App) addListItem(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) deleteListItem(w http.ResponseWriter, r *http.Request) {
-	list, ok := a.loadOwnedList(w, r)
+	list, ok := a.loadList(w, r, roleEditor)
 	if !ok {
 		return
 	}
@@ -639,6 +652,86 @@ func (a *App) deleteListItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := a.store.DeleteListItem(r.Context(), list.ID, itemID); err != nil {
+		a.serverError(w, err)
+		return
+	}
+	http.Redirect(w, r, fmt.Sprintf("/lists/%d", list.ID), http.StatusSeeOther)
+}
+
+// memberErrors maps the member_error codes the sharing handlers redirect with
+// to messages, so the page never echoes request text.
+var memberErrors = map[string]string{
+	"unknown_user": "No one has that username.",
+	"self":         "You already own this list.",
+}
+
+// setListMember shares the list with a user, or changes their role.
+func (a *App) setListMember(w http.ResponseWriter, r *http.Request) {
+	list, ok := a.loadList(w, r, roleOwner)
+	if !ok {
+		return
+	}
+	role := r.FormValue("role")
+	if role != roleViewer && role != roleEditor {
+		http.Error(w, "role must be viewer or editor", http.StatusBadRequest)
+		return
+	}
+	back := fmt.Sprintf("/lists/%d", list.ID)
+	userID, err := a.store.UserIDByUsername(r.Context(), strings.TrimSpace(r.FormValue("username")))
+	if errors.Is(err, pgx.ErrNoRows) {
+		http.Redirect(w, r, back+"?member_error=unknown_user", http.StatusSeeOther)
+		return
+	}
+	if err != nil {
+		a.serverError(w, err)
+		return
+	}
+	if userID == list.OwnerID {
+		http.Redirect(w, r, back+"?member_error=self", http.StatusSeeOther)
+		return
+	}
+	if err := a.store.SetListMember(r.Context(), list.ID, userID, role); err != nil {
+		a.serverError(w, err)
+		return
+	}
+	http.Redirect(w, r, back, http.StatusSeeOther)
+}
+
+// maxShareSuggestions caps the usernames offered while typing in the share box.
+const maxShareSuggestions = 8
+
+// listMemberCandidates renders username suggestions for the share box: users
+// whose name starts with what the owner has typed so far.
+func (a *App) listMemberCandidates(w http.ResponseWriter, r *http.Request) {
+	list, ok := a.loadList(w, r, roleOwner)
+	if !ok {
+		return
+	}
+	prefix := strings.TrimSpace(r.FormValue("username"))
+	if prefix == "" || len(prefix) > maxUsernameLen {
+		a.render(w, "user-suggestions", []string(nil))
+		return
+	}
+	usernames, err := a.store.SearchShareCandidates(r.Context(), list.ID, list.OwnerID, prefix, maxShareSuggestions)
+	if err != nil {
+		a.serverError(w, err)
+		return
+	}
+	a.render(w, "user-suggestions", usernames)
+}
+
+// removeListMember stops sharing the list with a user.
+func (a *App) removeListMember(w http.ResponseWriter, r *http.Request) {
+	list, ok := a.loadList(w, r, roleOwner)
+	if !ok {
+		return
+	}
+	userID, err := strconv.Atoi(r.PathValue("userID"))
+	if err != nil {
+		http.Error(w, "bad user id", http.StatusBadRequest)
+		return
+	}
+	if err := a.store.RemoveListMember(r.Context(), list.ID, userID); err != nil {
 		a.serverError(w, err)
 		return
 	}

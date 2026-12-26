@@ -27,7 +27,10 @@
           <a class="row" href="/lists/{{.ID}}">
             <span class="row-title">{{.Name}}</span>
             <span class="row-meta">
-              {{if eq .OwnerID $.UserID}}<span class="chip accent">Yours</span>{{else}}<span class="muted">by {{.OwnerName}}</span>{{end}}
+              {{if eq .Access "owner"}}<span class="chip accent">Yours</span>
+              {{else}}<span class="muted">by {{.OwnerName}}</span>
+                {{if eq .Access "editor"}}<span class="chip accent">Can edit</span>{{else if eq .Access "viewer"}}{{if not .IsPublic}}<span class="chip accent">Shared with you</span>{{end}}{{end}}
+              {{end}}
               <span class="chip">{{if .IsPublic}}Public{{else}}Private{{end}}</span>
               <span class="row-chevron" aria-hidden="true">›</span>
             </span>

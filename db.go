@@ -46,6 +46,14 @@ CREATE TABLE IF NOT EXISTS lists (
 	created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+-- People a list is shared with. The owner is lists.owner_id and has no row here.
+CREATE TABLE IF NOT EXISTS list_members (
+	list_id INT NOT NULL REFERENCES lists(id) ON DELETE CASCADE,
+	user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	role TEXT NOT NULL CHECK (role IN ('viewer', 'editor')),
+	PRIMARY KEY (list_id, user_id)
+);
+
 CREATE TABLE IF NOT EXISTS list_items (
 	id SERIAL PRIMARY KEY,
 	list_id INT NOT NULL REFERENCES lists(id) ON DELETE CASCADE,
@@ -150,12 +158,33 @@ type ListComment struct {
 	CreatedAt time.Time
 }
 
+// likeEscaper escapes user text for use inside a LIKE or ILIKE pattern.
+var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+
+// Roles a user can hold on a list, lowest to highest. The first two are stored
+// in list_members; roleOwner comes from lists.owner_id.
+const (
+	roleViewer = "viewer"
+	roleEditor = "editor"
+	roleOwner  = "owner"
+)
+
 type List struct {
 	ID        int
 	OwnerID   int
 	OwnerName string
 	Name      string
 	IsPublic  bool
+	// Access is the current user's role on the list: roleOwner, roleEditor,
+	// roleViewer, or empty when they have no access. Set by the list loaders.
+	Access string
+}
+
+// ListMember is a person a list is shared with.
+type ListMember struct {
+	UserID   int
+	Username string
+	Role     string
 }
 
 func (s *Store) CreateUser(ctx context.Context, username, passwordHash string) (int, error) {
@@ -257,14 +286,21 @@ func (s *Store) CreateList(ctx context.Context, ownerID int, name string, isPubl
 	return id, err
 }
 
-// ListVisibleLists returns the user's own lists followed by public lists from
-// everyone else.
+// ListVisibleLists returns the lists the user owns, then those shared with
+// them, then public lists from everyone else.
 func (s *Store) ListVisibleLists(ctx context.Context, userID int) ([]List, error) {
 	rows, err := s.pool.Query(ctx,
-		`SELECT l.id, l.owner_id, u.username, l.name, l.is_public FROM lists l
+		`SELECT l.id, l.owner_id, u.username, l.name, l.is_public,
+		        CASE WHEN l.owner_id = $1 THEN $2 ELSE COALESCE(m.role, '') END
+		 FROM lists l
 		 JOIN users u ON u.id = l.owner_id
-		 WHERE l.owner_id = $1 OR l.is_public
-		 ORDER BY (l.owner_id = $1) DESC, l.name, l.id`, userID)
+		 LEFT JOIN list_members m ON m.list_id = l.id AND m.user_id = $1
+		 WHERE l.id IN (
+		     SELECT id FROM lists WHERE owner_id = $1
+		     UNION SELECT id FROM lists WHERE is_public
+		     UNION SELECT list_id FROM list_members WHERE user_id = $1)
+		 ORDER BY (l.owner_id = $1) DESC, (m.role IS NOT NULL) DESC, l.name, l.id`,
+		userID, roleOwner)
 	if err != nil {
 		return nil, err
 	}
@@ -273,7 +309,7 @@ func (s *Store) ListVisibleLists(ctx context.Context, userID int) ([]List, error
 	var lists []List
 	for rows.Next() {
 		var l List
-		if err := rows.Scan(&l.ID, &l.OwnerID, &l.OwnerName, &l.Name, &l.IsPublic); err != nil {
+		if err := rows.Scan(&l.ID, &l.OwnerID, &l.OwnerName, &l.Name, &l.IsPublic, &l.Access); err != nil {
 			return nil, err
 		}
 		lists = append(lists, l)
@@ -460,7 +496,7 @@ const maxPlexLibraryResults = 1000
 // query (all of them when query is empty), ordered by title. It fetches one
 // extra row so the caller can tell when the list was cut short.
 func (s *Store) ListPlexLibrary(ctx context.Context, query string) ([]PlexMovie, error) {
-	pattern := "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(query) + "%"
+	pattern := "%" + likeEscaper.Replace(query) + "%"
 	rows, err := s.pool.Query(ctx,
 		`SELECT media_type, rating_key, title, year, imdb_id, content_rating, rating, runtime, genres, director, summary, thumb, library
 		 FROM plex_movies
@@ -570,4 +606,89 @@ func (s *Store) SetExcludedPlexLibraries(ctx context.Context, excluded []string)
 		}
 	}
 	return tx.Commit(ctx)
+}
+
+// ListMemberRole returns the user's role from list_members, or "" when the list
+// isn't shared with them.
+func (s *Store) ListMemberRole(ctx context.Context, listID, userID int) (string, error) {
+	var role string
+	err := s.pool.QueryRow(ctx,
+		`SELECT role FROM list_members WHERE list_id = $1 AND user_id = $2`, listID, userID).Scan(&role)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return role, err
+}
+
+func (s *Store) ListMembers(ctx context.Context, listID int) ([]ListMember, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT m.user_id, u.username, m.role FROM list_members m
+		 JOIN users u ON u.id = m.user_id
+		 WHERE m.list_id = $1
+		 ORDER BY lower(u.username), m.user_id`, listID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var members []ListMember
+	for rows.Next() {
+		var m ListMember
+		if err := rows.Scan(&m.UserID, &m.Username, &m.Role); err != nil {
+			return nil, err
+		}
+		members = append(members, m)
+	}
+	return members, rows.Err()
+}
+
+// SetListMember shares the list with the user, or changes their role if it is
+// already shared with them.
+func (s *Store) SetListMember(ctx context.Context, listID, userID int, role string) error {
+	_, err := s.pool.Exec(ctx,
+		`INSERT INTO list_members (list_id, user_id, role) VALUES ($1, $2, $3)
+		 ON CONFLICT (list_id, user_id) DO UPDATE SET role = EXCLUDED.role`,
+		listID, userID, role)
+	return err
+}
+
+func (s *Store) RemoveListMember(ctx context.Context, listID, userID int) error {
+	_, err := s.pool.Exec(ctx,
+		`DELETE FROM list_members WHERE list_id = $1 AND user_id = $2`, listID, userID)
+	return err
+}
+
+// UserIDByUsername returns pgx.ErrNoRows when no user has that username.
+func (s *Store) UserIDByUsername(ctx context.Context, username string) (int, error) {
+	var id int
+	err := s.pool.QueryRow(ctx, `SELECT id FROM users WHERE username = $1`, username).Scan(&id)
+	return id, err
+}
+
+// SearchShareCandidates returns up to limit usernames that start with prefix
+// (ignoring case), leaving out the list's owner and anyone it is already shared
+// with.
+func (s *Store) SearchShareCandidates(ctx context.Context, listID, ownerID int, prefix string, limit int) ([]string, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT username FROM users
+		 WHERE username ILIKE $1
+		   AND id <> $2
+		   AND id NOT IN (SELECT user_id FROM list_members WHERE list_id = $3)
+		 ORDER BY lower(username), id
+		 LIMIT $4`,
+		likeEscaper.Replace(prefix)+"%", ownerID, listID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	usernames := make([]string, 0, limit)
+	for rows.Next() {
+		var username string
+		if err := rows.Scan(&username); err != nil {
+			return nil, err
+		}
+		usernames = append(usernames, username)
+	}
+	return usernames, rows.Err()
 }
