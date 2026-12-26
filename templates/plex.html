@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Movie Night — Plex library</title>
+  <title>Movie Night — Plex search</title>
   {{template "style"}}
   <style>
     .plex-result { display: flex; gap: 1rem; align-items: flex-start; }
@@ -17,9 +17,21 @@
       display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
     }
     .plex-result .modal-meta { margin: 0.35rem 0; }
-    .plex-search { display: flex; gap: 0.75rem; margin-bottom: 1rem; }
-    .plex-search button { flex-shrink: 0; width: auto; margin-top: 0; }
-    .card h2 + .watched { margin-bottom: 1.5rem; }
+    .library-tags { display: flex; flex-wrap: wrap; gap: 0.3rem; margin-top: 0.3rem; }
+    .library-tag {
+      font-size: 0.7rem; padding: 0.1rem 0.45rem; border-radius: 999px; white-space: nowrap;
+      background: var(--base100); color: var(--base700); border: 1px solid var(--base300);
+    }
+    .library-tag.duplicate { color: #d29922; border-color: #d29922; }
+    .plex-search-row { display: flex; gap: 0.75rem; align-items: center; margin-bottom: 1rem; }
+    .plex-search { display: flex; gap: 0.75rem; flex: 1; min-width: 0; }
+    .card .plex-search button { flex-shrink: 0; width: auto; margin-top: 0; }
+    .card .filter-open { flex-shrink: 0; width: auto; margin-top: 0; }
+    .filter-modal form { display: flex; flex-direction: column; gap: 0.75rem; margin: 0; }
+    .filter-modal .library-checks { display: flex; flex-direction: column; gap: 0.5rem; max-height: 50vh; overflow-y: auto; }
+    .filter-modal .library-check { display: flex; align-items: center; gap: 0.5rem; margin: 0; cursor: pointer; }
+    .filter-modal .modal-actions { display: flex; gap: 0.5rem; justify-content: flex-end; }
+    .filter-modal .modal-actions button { margin: 0; width: auto; }
   </style>
 </head>
 <body>
@@ -38,7 +50,7 @@
 
     {{if not .Enabled}}
     <div class="card">
-      <h2>Plex library</h2>
+      <h2>Plex search</h2>
       <p class="muted">Plex isn't set up. Add <code>PLEX_URL</code> and <code>PLEX_TOKEN</code> to <code>.env</code> and restart.</p>
     </div>
     {{else}}
@@ -55,10 +67,13 @@
     </div>
 
     <div class="card">
-      <form method="get" action="/plex" class="plex-search">
-        <input type="text" name="q" value="{{.Query}}" placeholder="Search by title…" maxlength="200" autocomplete="off" autofocus>
-        <button type="submit">Search</button>
-      </form>
+      <div class="plex-search-row">
+        <form method="get" action="/plex" class="plex-search">
+          <input type="text" name="q" value="{{.Query}}" placeholder="Search by title…" maxlength="200" autocomplete="off" autofocus>
+          <button type="submit" class="primary">Search</button>
+        </form>
+        {{template "plex-filter" .}}
+      </div>
 
       {{if not .Query}}
       <p class="muted">Type a title to search. To browse everything, open the <a href="/plex/gallery">gallery</a>.</p>
@@ -81,14 +96,11 @@
       <p class="muted">No TV shows match “{{.Query}}”.</p>
       {{end}}
       {{end}}
-
-      {{if .Truncated}}
-      <p class="muted">Showing the first {{.Limit}} titles. Filter by title to find more.</p>
-      {{end}}
     </div>
     {{end}}
   </main>
 </body>
+</html>
 {{define "plex-item"}}
 <li class="plex-result">
   {{if .Thumb}}
@@ -106,7 +118,10 @@
     {{if .Genres}}<div class="muted">{{.Genres}}</div>{{end}}
     {{if .Director}}<div class="muted">Directed by {{.Director}}</div>{{end}}
     {{if .Summary}}<p class="plex-summary">{{.Summary}}</p>{{end}}
+    <div class="library-tags">
+      {{range .Libraries}}<span class="library-tag">{{.}}</span>{{end}}
+      {{if gt (len .Libraries) 1}}<span class="library-tag duplicate">duplicate</span>{{end}}
+    </div>
   </div>
 </li>
 {{end}}
-</html>

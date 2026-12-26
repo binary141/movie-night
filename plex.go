@@ -48,7 +48,9 @@ func NewPlex(baseURL, token string) *Plex {
 // has for it. Plex's poster is stored as a path and fetched through the app,
 // since it needs the server token.
 type PlexMovie struct {
-	MediaType     string // mediaMovie or mediaSeries
+	MediaType     string   // mediaMovie or mediaSeries
+	Library       string   // name of the Plex library section it's in
+	Libraries     []string // every library holding this title, set when duplicates are merged
 	RatingKey     string
 	Title         string
 	Year          string
@@ -91,8 +93,9 @@ func (p *Plex) ListLibrary(ctx context.Context) ([]PlexMovie, error) {
 	var sections struct {
 		MediaContainer struct {
 			Directory []struct {
-				Key  string `json:"key"`
-				Type string `json:"type"`
+				Key   string `json:"key"`
+				Title string `json:"title"`
+				Type  string `json:"type"`
 			} `json:"Directory"`
 		} `json:"MediaContainer"`
 	}
@@ -145,6 +148,7 @@ func (p *Plex) ListLibrary(ctx context.Context) ([]PlexMovie, error) {
 		for _, m := range body.MediaContainer.Metadata {
 			movie := PlexMovie{
 				MediaType:     mediaType,
+				Library:       dir.Title,
 				RatingKey:     m.RatingKey,
 				Title:         m.Title,
 				ContentRating: m.ContentRating,
@@ -217,4 +221,10 @@ func (p *Plex) Image(ctx context.Context, path string) (io.ReadCloser, string, e
 		return nil, "", fmt.Errorf("plex image %s: status %d", path, resp.StatusCode)
 	}
 	return resp.Body, resp.Header.Get("Content-Type"), nil
+}
+
+// PlexLibrary is a Plex library section seen in the last sync.
+type PlexLibrary struct {
+	Name     string
+	Excluded bool
 }

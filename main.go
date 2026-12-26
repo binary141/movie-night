@@ -71,6 +71,7 @@ func main() {
 	mux.Handle("GET /plex", app.requireUser(app.plexPage))
 	mux.Handle("GET /plex/gallery", app.requireUser(app.plexGallery))
 	mux.Handle("POST /plex/sync", app.requireUser(app.plexSync))
+	mux.Handle("POST /plex/libraries", app.requireUser(app.plexLibraries))
 	mux.Handle("GET /plex/thumb/{ratingKey}", app.requireUser(app.plexThumb))
 	mux.Handle("GET /lists", app.requireUser(app.listsPage))
 	mux.Handle("POST /lists", app.requireUser(app.createList))

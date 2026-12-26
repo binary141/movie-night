@@ -69,6 +69,11 @@ ALTER TABLE list_items ADD COLUMN IF NOT EXISTS media_type TEXT NOT NULL DEFAULT
 ALTER TABLE list_items DROP CONSTRAINT IF EXISTS list_items_list_id_title_year_key;
 CREATE UNIQUE INDEX IF NOT EXISTS list_items_list_title_year_type ON list_items (list_id, title, year, media_type);
 
+-- Libraries the user has left out of search and the gallery, by library name.
+CREATE TABLE IF NOT EXISTS plex_excluded_libraries (
+	library TEXT PRIMARY KEY
+);
+
 -- The Plex library as last synced. Rows are replaced wholesale on each sync.
 CREATE TABLE IF NOT EXISTS plex_movies (
 	rating_key TEXT PRIMARY KEY,
@@ -84,6 +89,7 @@ ALTER TABLE plex_movies ADD COLUMN IF NOT EXISTS genres TEXT NOT NULL DEFAULT ''
 ALTER TABLE plex_movies ADD COLUMN IF NOT EXISTS director TEXT NOT NULL DEFAULT '';
 ALTER TABLE plex_movies ADD COLUMN IF NOT EXISTS summary TEXT NOT NULL DEFAULT '';
 ALTER TABLE plex_movies ADD COLUMN IF NOT EXISTS media_type TEXT NOT NULL DEFAULT 'movie';
+ALTER TABLE plex_movies ADD COLUMN IF NOT EXISTS library TEXT NOT NULL DEFAULT '';
 ALTER TABLE plex_movies ADD COLUMN IF NOT EXISTS thumb TEXT NOT NULL DEFAULT '';
 
 CREATE TABLE IF NOT EXISTS plex_sync (
@@ -417,10 +423,10 @@ func (s *Store) ReplacePlexLibrary(ctx context.Context, movies []PlexMovie) erro
 	}
 	for _, m := range movies {
 		if _, err := tx.Exec(ctx,
-			`INSERT INTO plex_movies (rating_key, title, year, imdb_id, content_rating, rating, runtime, genres, director, summary, thumb, media_type)
-			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+			`INSERT INTO plex_movies (rating_key, title, year, imdb_id, content_rating, rating, runtime, genres, director, summary, thumb, media_type, library)
+			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
 			m.RatingKey, m.Title, m.Year, m.IMDbID, m.ContentRating, m.Rating, m.Runtime,
-			m.Genres, m.Director, m.Summary, m.Thumb, m.MediaType); err != nil {
+			m.Genres, m.Director, m.Summary, m.Thumb, m.MediaType, m.Library); err != nil {
 			return err
 		}
 	}
@@ -456,9 +462,10 @@ const maxPlexLibraryResults = 1000
 func (s *Store) ListPlexLibrary(ctx context.Context, query string) ([]PlexMovie, error) {
 	pattern := "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(query) + "%"
 	rows, err := s.pool.Query(ctx,
-		`SELECT media_type, rating_key, title, year, imdb_id, content_rating, rating, runtime, genres, director, summary, thumb
+		`SELECT media_type, rating_key, title, year, imdb_id, content_rating, rating, runtime, genres, director, summary, thumb, library
 		 FROM plex_movies
 		 WHERE title ILIKE $1
+		   AND library NOT IN (SELECT library FROM plex_excluded_libraries)
 		 ORDER BY lower(title), year, rating_key
 		 LIMIT $2`, pattern, maxPlexLibraryResults+1)
 	if err != nil {
@@ -470,7 +477,7 @@ func (s *Store) ListPlexLibrary(ctx context.Context, query string) ([]PlexMovie,
 	for rows.Next() {
 		var m PlexMovie
 		if err := rows.Scan(&m.MediaType, &m.RatingKey, &m.Title, &m.Year, &m.IMDbID, &m.ContentRating, &m.Rating,
-			&m.Runtime, &m.Genres, &m.Director, &m.Summary, &m.Thumb); err != nil {
+			&m.Runtime, &m.Genres, &m.Director, &m.Summary, &m.Thumb, &m.Library); err != nil {
 			return nil, err
 		}
 		movies = append(movies, m)
@@ -519,4 +526,48 @@ func (s *Store) PlexThumbPath(ctx context.Context, ratingKey string) (string, bo
 		return "", false, err
 	}
 	return thumb, thumb != "", nil
+}
+
+// PlexLibraryNames returns every library seen in the last sync, sorted, with
+// whether it is excluded from search and the gallery. Both come from the local
+// database, so this never calls Plex.
+func (s *Store) PlexLibraryNames(ctx context.Context) ([]PlexLibrary, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT l.library, EXISTS (SELECT 1 FROM plex_excluded_libraries e WHERE e.library = l.library)
+		 FROM (SELECT DISTINCT library FROM plex_movies WHERE library <> '') l
+		 ORDER BY l.library`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var libraries []PlexLibrary
+	for rows.Next() {
+		var l PlexLibrary
+		if err := rows.Scan(&l.Name, &l.Excluded); err != nil {
+			return nil, err
+		}
+		libraries = append(libraries, l)
+	}
+	return libraries, rows.Err()
+}
+
+// SetExcludedPlexLibraries replaces the set of excluded libraries.
+func (s *Store) SetExcludedPlexLibraries(ctx context.Context, excluded []string) error {
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+
+	if _, err := tx.Exec(ctx, `DELETE FROM plex_excluded_libraries`); err != nil {
+		return err
+	}
+	for _, name := range excluded {
+		if _, err := tx.Exec(ctx,
+			`INSERT INTO plex_excluded_libraries (library) VALUES ($1)`, name); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
 }

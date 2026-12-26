@@ -648,6 +648,8 @@ func (a *App) deleteListItem(w http.ResponseWriter, r *http.Request) {
 
 type plexData struct {
 	Enabled    bool
+	ReturnPath string // page to come back to after saving the library filter
+	Libraries  []PlexLibrary
 	Query      string
 	Movies     []PlexMovie
 	Shows      []PlexMovie
@@ -662,8 +664,27 @@ type plexData struct {
 // query loads nothing: search is for finding a title, and the gallery is the
 // way to browse everything.
 func (a *App) plexLibraryData(r *http.Request, browseAll bool) (plexData, error) {
-	data := plexData{Enabled: a.plex != nil, Query: strings.TrimSpace(r.FormValue("q"))}
-	if !data.Enabled || (data.Query == "" && !browseAll) {
+	data := plexData{Enabled: a.plex != nil, Query: strings.TrimSpace(r.FormValue("q")), ReturnPath: "/plex"}
+	if browseAll {
+		data.ReturnPath = "/plex/gallery"
+	}
+	if !data.Enabled {
+		return data, nil
+	}
+	if data.Query == "" && !browseAll {
+		// Search without a query shows no results, but still needs the library
+		// list so the exclusion checkboxes can be drawn.
+		libraries, err := a.store.PlexLibraryNames(r.Context())
+		if err != nil {
+			return plexData{}, err
+		}
+		data.Libraries = libraries
+		lastSynced, hasSynced, err := a.store.PlexLastSynced(r.Context())
+		if err != nil {
+			return plexData{}, err
+		}
+		data.HasSynced = hasSynced
+		data.LastSynced = lastSynced
 		return data, nil
 	}
 	lastSynced, hasSynced, err := a.store.PlexLastSynced(r.Context())
@@ -672,6 +693,12 @@ func (a *App) plexLibraryData(r *http.Request, browseAll bool) (plexData, error)
 	}
 	data.HasSynced = hasSynced
 	data.LastSynced = lastSynced
+
+	libraries, err := a.store.PlexLibraryNames(r.Context())
+	if err != nil {
+		return plexData{}, err
+	}
+	data.Libraries = libraries
 
 	library, err := a.store.ListPlexLibrary(r.Context(), data.Query)
 	if err != nil {
@@ -682,7 +709,7 @@ func (a *App) plexLibraryData(r *http.Request, browseAll bool) (plexData, error)
 		data.Truncated = true
 		data.Limit = maxPlexLibraryResults
 	}
-	for _, item := range library {
+	for _, item := range mergeDuplicates(library) {
 		if item.MediaType == mediaSeries {
 			data.Shows = append(data.Shows, item)
 		} else {
@@ -690,6 +717,29 @@ func (a *App) plexLibraryData(r *http.Request, browseAll bool) (plexData, error)
 		}
 	}
 	return data, nil
+}
+
+// mergeDuplicates collapses copies of the same title into one entry that lists
+// every library holding a copy. Copies match on IMDb id, or on title and year
+// when there's no id. The first copy seen supplies the card's details.
+func mergeDuplicates(items []PlexMovie) []PlexMovie {
+	merged := make([]PlexMovie, 0, len(items))
+	seen := make(map[string]int, len(items))
+	for _, item := range items {
+		key := strings.ToLower(item.MediaType + "|" + item.Title + "|" + item.Year)
+		if item.IMDbID != "" {
+			key = item.MediaType + "|imdb:" + item.IMDbID
+		}
+		i, ok := seen[key]
+		if !ok {
+			seen[key] = len(merged)
+			item.Libraries = []string{item.Library}
+			merged = append(merged, item)
+			continue
+		}
+		merged[i].Libraries = append(merged[i].Libraries, item.Library)
+	}
+	return merged
 }
 
 // plexPage searches the Plex library by title.
@@ -711,6 +761,41 @@ func (a *App) plexGallery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.render(w, "plex-gallery.html", data)
+}
+
+// plexLibraries saves which libraries are included in search and the gallery.
+// The form lists the included ones; anything else seen in the last sync is
+// excluded. Only names from the local database are accepted.
+func (a *App) plexLibraries(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "bad form", http.StatusBadRequest)
+		return
+	}
+	libraries, err := a.store.PlexLibraryNames(r.Context())
+	if err != nil {
+		a.serverError(w, err)
+		return
+	}
+	included := make(map[string]bool, len(r.PostForm["include"]))
+	for _, name := range r.PostForm["include"] {
+		included[name] = true
+	}
+	var excluded []string
+	for _, l := range libraries {
+		if !included[l.Name] {
+			excluded = append(excluded, l.Name)
+		}
+	}
+	if err := a.store.SetExcludedPlexLibraries(r.Context(), excluded); err != nil {
+		a.serverError(w, err)
+		return
+	}
+	// Only return to pages that show the library filter.
+	back := r.PostFormValue("return")
+	if back != "/plex/gallery" {
+		back = "/plex"
+	}
+	http.Redirect(w, r, back, http.StatusSeeOther)
 }
 
 // plexSync reads the Plex movie and show libraries and replaces the stored copy.

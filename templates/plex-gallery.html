@@ -16,8 +16,21 @@
     img.gallery-poster { display: block; }
     .gallery-title { margin-top: 0.4rem; font-size: 0.9rem; font-weight: 600; line-height: 1.3; overflow-wrap: anywhere; }
     .gallery-year { font-size: 0.8rem; color: var(--base500); }
-    .plex-search { display: flex; gap: 0.75rem; margin-bottom: 1rem; }
-    .plex-search button { flex-shrink: 0; width: auto; margin-top: 0; }
+    .library-tags { display: flex; flex-wrap: wrap; gap: 0.3rem; margin-top: 0.3rem; }
+    .library-tag {
+      font-size: 0.7rem; padding: 0.1rem 0.45rem; border-radius: 999px; white-space: nowrap;
+      background: var(--base100); color: var(--base700); border: 1px solid var(--base300);
+    }
+    .library-tag.duplicate { color: #d29922; border-color: #d29922; }
+    .plex-search-row { display: flex; gap: 0.75rem; align-items: center; margin-bottom: 1rem; }
+    .plex-search { display: flex; gap: 0.75rem; flex: 1; min-width: 0; }
+    .card .plex-search button { flex-shrink: 0; width: auto; margin-top: 0; }
+    .card .filter-open { flex-shrink: 0; width: auto; margin-top: 0; }
+    .filter-modal form { display: flex; flex-direction: column; gap: 0.75rem; margin: 0; }
+    .filter-modal .library-checks { display: flex; flex-direction: column; gap: 0.5rem; max-height: 50vh; overflow-y: auto; }
+    .filter-modal .library-check { display: flex; align-items: center; gap: 0.5rem; margin: 0; cursor: pointer; }
+    .filter-modal .modal-actions { display: flex; gap: 0.5rem; justify-content: flex-end; }
+    .filter-modal .modal-actions button { margin: 0; width: auto; }
   </style>
 </head>
 <body>
@@ -42,10 +55,13 @@
     {{else}}
     <div class="card">
       <h2>Plex gallery</h2>
-      <form method="get" action="/plex/gallery" class="plex-search">
-        <input type="text" name="q" value="{{.Query}}" placeholder="Filter by title…" maxlength="200" autocomplete="off">
-        <button type="submit">Filter</button>
-      </form>
+      <div class="plex-search-row">
+        <form method="get" action="/plex/gallery" class="plex-search">
+          <input type="text" name="q" value="{{.Query}}" placeholder="Search by title…" maxlength="200" autocomplete="off">
+          <button type="submit" class="primary">Search</button>
+        </form>
+        {{template "plex-filter" .}}
+      </div>
 
       <h2>Movies <span class="muted">({{len .Movies}})</span></h2>
       {{if .Movies}}
@@ -66,7 +82,7 @@
       {{end}}
 
       {{if .Truncated}}
-      <p class="muted">Showing the first {{.Limit}} titles. Filter by title to find more.</p>
+      <p class="muted">Showing the first {{.Limit}} titles. Search by title to find more.</p>
       {{end}}
     </div>
     {{end}}
@@ -82,5 +98,9 @@
   {{end}}
   <div class="gallery-title">{{.Title}}</div>
   {{if .Year}}<div class="gallery-year">{{.Year}}</div>{{end}}
+  <div class="library-tags">
+    {{range .Libraries}}<span class="library-tag">{{.}}</span>{{end}}
+    {{if gt (len .Libraries) 1}}<span class="library-tag duplicate">duplicate</span>{{end}}
+  </div>
 </li>
 {{end}}

@@ -103,8 +103,8 @@
       <p class="muted">by {{.List.OwnerName}} · {{if .List.IsPublic}}public{{else}}private{{end}}</p>
       {{if $.PlexEnabled}}
       <p class="muted">
-        {{if .MissingOnly}}Showing only movies that aren't in Plex. <a href="/lists/{{.List.ID}}">Show all</a>
-        {{else}}<a href="/lists/{{.List.ID}}?missing=1">Show only movies not in Plex</a>{{end}}
+        {{if .MissingOnly}}Showing only titles that aren't in Plex. <a href="/lists/{{.List.ID}}">Show all</a>
+        {{else}}<a href="/lists/{{.List.ID}}?missing=1">Show only titles not in Plex</a>{{end}}
       </p>
       {{end}}
       {{if .Items}}
@@ -124,11 +124,11 @@
                 {{if $.PlexEnabled}}
                 <span class="plex-status {{if .InPlex}}in{{else}}missing{{end}}">{{if .InPlex}}In Plex{{else}}Not in Plex{{end}}</span>
                 {{end}}
-                <button type="button" class="add-comment" title="Add a comment on this movie"
+                <button type="button" class="add-comment" title="Add a comment on this title"
                         onclick="document.getElementById('comment-modal-{{$itemID}}').showModal()">+ Comment</button>
                 {{if $.IsOwner}}
                 <form class="inline" method="post" action="/lists/{{$.List.ID}}/items/{{$itemID}}/delete"
-                      onsubmit="return confirm('Remove “{{.Title}}” from this list?')">
+                      data-confirm="Remove “{{.Title}}” from this list?">
                   <button type="submit" class="remove-item">Remove</button>
                 </form>
                 {{end}}
@@ -155,7 +155,7 @@
                 {{if eq .UserID $.UserID}}
                 <button type="button" class="comment-action" onclick="document.getElementById('comment-edit-{{.ID}}').showModal()">Edit</button>
                 <form method="post" action="/lists/{{$.List.ID}}/comments/{{.ID}}/delete"
-                      onsubmit="return confirm('Delete this comment?')">
+                      data-confirm="Delete this comment?">
                   <button type="submit" class="comment-action remove-item">Delete</button>
                 </form>
                 {{end}}
@@ -245,13 +245,50 @@
       <h2>Delete list</h2>
       <p class="muted">This permanently removes the list and its movies.</p>
       <form method="post" action="/lists/{{.List.ID}}/delete"
-            onsubmit="return confirm('Delete “{{.List.Name}}”? This can\'t be undone.')">
+            data-confirm="Delete “{{.List.Name}}”? This can't be undone.">
         <button type="submit" class="danger">Delete list</button>
       </form>
     </div>
     {{end}}
   </main>
+  <dialog id="confirm-dialog" class="movie-modal confirm-modal">
+    <div class="modal-body">
+      <p id="confirm-message" class="confirm-message"></p>
+      <div class="confirm-actions">
+        <button type="button" id="confirm-cancel">Cancel</button>
+        <button type="button" id="confirm-ok" class="danger">Delete</button>
+      </div>
+    </div>
+  </dialog>
   <script>
+    // Forms with data-confirm ask first in the shared dialog. The form submits
+    // only after OK; the flag lets the resubmitted form skip the prompt.
+    (function () {
+      var dialog = document.getElementById("confirm-dialog");
+      var pending = null;
+      document.querySelectorAll("form[data-confirm]").forEach(function (form) {
+        form.addEventListener("submit", function (e) {
+          if (form.dataset.confirmed) return;
+          e.preventDefault();
+          pending = form;
+          document.getElementById("confirm-message").textContent = form.dataset.confirm;
+          dialog.showModal();
+        });
+      });
+      document.getElementById("confirm-ok").addEventListener("click", function () {
+        if (!pending) return;
+        pending.dataset.confirmed = "1";
+        dialog.close();
+        pending.requestSubmit();
+      });
+      document.getElementById("confirm-cancel").addEventListener("click", function () {
+        pending = null;
+        dialog.close();
+      });
+      dialog.addEventListener("click", function (e) {
+        if (e.target === dialog) dialog.close();
+      });
+    })();
     // Comments and descriptions are clamped to three lines. Highlighting any part
     // of one shows all of it, and it collapses again once the selection moves on.
     document.addEventListener("selectionchange", function () {
