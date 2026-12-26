@@ -3,12 +3,14 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"html/template"
 	"io"
 	"log"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -25,6 +27,9 @@ type App struct {
 	tmpl  *template.Template
 	omdb  *OMDB
 	plex  *Plex // nil when Plex isn't configured
+	// registrationCode must be entered to create an account. Empty means anyone
+	// can register.
+	registrationCode string
 }
 
 type ctxKey string
@@ -34,7 +39,13 @@ const userKey ctxKey = "user"
 const sessionCookie = "movie_night_session"
 
 type loginData struct {
-	Error string
+	Error        string
+	CodeRequired bool // show the registration code field
+}
+
+// authPage is the sign-in page data, with an optional error message.
+func (a *App) authPage(message string) loginData {
+	return loginData{Error: message, CodeRequired: a.registrationCode != ""}
 }
 
 // requireUser redirects anonymous visitors to the sign-in page (or, for htmx
@@ -75,7 +86,7 @@ func (a *App) loginPage(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	a.render(w, "login.html", loginData{})
+	a.render(w, "login.html", a.authPage(""))
 }
 
 func (a *App) login(w http.ResponseWriter, r *http.Request) {
@@ -85,24 +96,32 @@ func (a *App) login(w http.ResponseWriter, r *http.Request) {
 	id, hash, err := a.store.GetUserCredentials(r.Context(), username)
 	if err != nil || bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)) != nil {
 		w.WriteHeader(http.StatusUnauthorized)
-		a.render(w, "login.html", loginData{Error: "Invalid username or password."})
+		a.render(w, "login.html", a.authPage("Invalid username or password."))
 		return
 	}
 	a.startSession(w, r, id)
 }
 
 func (a *App) register(w http.ResponseWriter, r *http.Request) {
+	// Check the code first so someone without it learns nothing else, such as
+	// which usernames are taken.
+	code := r.FormValue("code")
+	if a.registrationCode != "" && subtle.ConstantTimeCompare([]byte(code), []byte(a.registrationCode)) != 1 {
+		w.WriteHeader(http.StatusForbidden)
+		a.render(w, "login.html", a.authPage("That registration code is not valid."))
+		return
+	}
 	username := strings.TrimSpace(r.FormValue("username"))
 	password := r.FormValue("password")
 
 	if username == "" || len(username) > maxUsernameLen {
 		w.WriteHeader(http.StatusBadRequest)
-		a.render(w, "login.html", loginData{Error: "Username must be 1-50 characters."})
+		a.render(w, "login.html", a.authPage("Username must be 1-50 characters."))
 		return
 	}
 	if len(password) < 4 {
 		w.WriteHeader(http.StatusBadRequest)
-		a.render(w, "login.html", loginData{Error: "Password must be at least 4 characters."})
+		a.render(w, "login.html", a.authPage("Password must be at least 4 characters."))
 		return
 	}
 
@@ -116,7 +135,7 @@ func (a *App) register(w http.ResponseWriter, r *http.Request) {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
 			w.WriteHeader(http.StatusConflict)
-			a.render(w, "login.html", loginData{Error: "That username is already taken."})
+			a.render(w, "login.html", a.authPage("That username is already taken."))
 			return
 		}
 		a.serverError(w, err)
@@ -917,16 +936,19 @@ func (a *App) plexSync(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Plex is not configured", http.StatusServiceUnavailable)
 		return
 	}
+	start := time.Now()
+	slog.Debug("plex sync started", "user", currentUser(r).Username)
 	library, err := a.plex.ListLibrary(r.Context())
 	if err != nil {
 		a.serverError(w, err)
 		return
 	}
+	slog.Debug("plex library fetched", "items", len(library), "elapsed", time.Since(start).Round(time.Millisecond))
 	if err := a.store.ReplacePlexLibrary(r.Context(), library); err != nil {
 		a.serverError(w, err)
 		return
 	}
-	log.Printf("plex sync: %d items", len(library))
+	slog.Info("plex sync finished", "items", len(library), "duration", time.Since(start).Round(time.Millisecond))
 	http.Redirect(w, r, "/plex", http.StatusSeeOther)
 }
 

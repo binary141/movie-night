@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -76,11 +77,14 @@ func (p *Plex) getJSON(ctx context.Context, path string, query url.Values, out a
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("X-Plex-Token", p.token)
+	start := time.Now()
 	resp, err := p.client.Do(req)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
+	// Log the path only: the query is harmless, but the token never goes in a log.
+	slog.Debug("plex request", "path", path, "status", resp.StatusCode, "wait", time.Since(start).Round(time.Millisecond))
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("plex %s: status %d", path, resp.StatusCode)
 	}
@@ -102,6 +106,7 @@ func (p *Plex) ListLibrary(ctx context.Context) ([]PlexMovie, error) {
 	if err := p.getJSON(ctx, "/library/sections", nil, &sections); err != nil {
 		return nil, fmt.Errorf("listing plex libraries: %w", err)
 	}
+	slog.Debug("plex sections found", "count", len(sections.MediaContainer.Directory))
 
 	var movies []PlexMovie
 	for _, dir := range sections.MediaContainer.Directory {
@@ -112,8 +117,11 @@ func (p *Plex) ListLibrary(ctx context.Context) ([]PlexMovie, error) {
 		case plexShowSection:
 			mediaType, itemType = mediaSeries, plexShowQuery
 		default:
+			slog.Debug("plex section skipped", "key", dir.Key, "library", dir.Title, "type", dir.Type)
 			continue
 		}
+		slog.Debug("plex section read starting", "key", dir.Key, "library", dir.Title, "type", dir.Type)
+		sectionStart := time.Now()
 		var body struct {
 			MediaContainer struct {
 				Metadata []struct {
@@ -145,6 +153,7 @@ func (p *Plex) ListLibrary(ctx context.Context) ([]PlexMovie, error) {
 		if err := p.getJSON(ctx, "/library/sections/"+url.PathEscape(dir.Key)+"/all", query, &body); err != nil {
 			return nil, fmt.Errorf("reading plex library %s: %w", dir.Key, err)
 		}
+		withoutIMDb := 0
 		for _, m := range body.MediaContainer.Metadata {
 			movie := PlexMovie{
 				MediaType:     mediaType,
@@ -167,8 +176,17 @@ func (p *Plex) ListLibrary(ctx context.Context) ([]PlexMovie, error) {
 				movie.Runtime = fmt.Sprintf("%d min", m.Duration/int64(time.Minute/time.Millisecond))
 			}
 			movie.IMDbID = imdbIDFromGuids(m.LegacyGuid, m.Guid)
+			if movie.IMDbID == "" {
+				withoutIMDb++
+			}
 			movies = append(movies, movie)
 		}
+		slog.Debug("plex section read",
+			"library", dir.Title,
+			"items", len(body.MediaContainer.Metadata),
+			"without_imdb_id", withoutIMDb,
+			"total_so_far", len(movies),
+			"elapsed", time.Since(sectionStart).Round(time.Millisecond))
 	}
 	return movies, nil
 }

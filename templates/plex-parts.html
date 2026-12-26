@@ -35,7 +35,9 @@
 <div class="toolbar" style="margin-top: 1.25rem">
   <form class="search" method="get" action="{{.ReturnPath}}">
     <input type="text" name="q" value="{{.Query}}" placeholder="Search by title…" maxlength="200"
-           autocomplete="off" aria-label="Search by title"{{if not .Query}} autofocus{{end}}>
+           autocomplete="off" aria-label="Search by title"{{if not .Query}} autofocus{{end}}
+           hx-get="{{.ReturnPath}}" hx-trigger="input changed delay:250ms" hx-sync="this:replace"
+           hx-target="#plex-results" hx-select="#plex-results" hx-swap="outerHTML" hx-push-url="true">
     <button type="submit" class="primary">Search</button>
   </form>
   <button type="button" onclick="document.getElementById('plex-filter').showModal()">Filter libraries</button>

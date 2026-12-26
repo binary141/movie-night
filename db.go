@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -157,6 +158,9 @@ type ListComment struct {
 	Body      string
 	CreatedAt time.Time
 }
+
+// plexStoreLogEvery is how many stored items pass between sync progress logs.
+const plexStoreLogEvery = 100
 
 // likeEscaper escapes user text for use inside a LIKE or ILIKE pattern.
 var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
@@ -454,10 +458,11 @@ func (s *Store) ReplacePlexLibrary(ctx context.Context, movies []PlexMovie) erro
 	}
 	defer tx.Rollback(ctx)
 
+	slog.Debug("plex store starting", "items", len(movies))
 	if _, err := tx.Exec(ctx, `DELETE FROM plex_movies`); err != nil {
 		return err
 	}
-	for _, m := range movies {
+	for i, m := range movies {
 		if _, err := tx.Exec(ctx,
 			`INSERT INTO plex_movies (rating_key, title, year, imdb_id, content_rating, rating, runtime, genres, director, summary, thumb, media_type, library)
 			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
@@ -465,13 +470,20 @@ func (s *Store) ReplacePlexLibrary(ctx context.Context, movies []PlexMovie) erro
 			m.Genres, m.Director, m.Summary, m.Thumb, m.MediaType, m.Library); err != nil {
 			return err
 		}
+		if stored := i + 1; stored%plexStoreLogEvery == 0 && stored < len(movies) {
+			slog.Debug("plex store progress", "stored", stored, "of", len(movies))
+		}
 	}
 	if _, err := tx.Exec(ctx,
 		`INSERT INTO plex_sync (id, synced_at) VALUES (1, now())
 		 ON CONFLICT (id) DO UPDATE SET synced_at = EXCLUDED.synced_at`); err != nil {
 		return err
 	}
-	return tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	slog.Debug("plex store committed", "items", len(movies))
+	return nil
 }
 
 // PlexLastSynced returns when the library was last synced, or false if it never

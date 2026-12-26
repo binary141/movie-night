@@ -6,6 +6,7 @@ import (
 	"html/template"
 	"io/fs"
 	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"strings"
@@ -22,6 +23,7 @@ var staticFS embed.FS
 
 func main() {
 	loadDotEnv(".env")
+	setupLogging(os.Getenv("LOG_LEVEL"))
 
 	dbURL := os.Getenv("DATABASE_URL")
 	if dbURL == "" {
@@ -47,7 +49,12 @@ func main() {
 		log.Print("PLEX_URL or PLEX_TOKEN not set — Plex library features are off")
 	}
 
-	app := &App{store: &Store{pool: pool}, tmpl: tmpl, omdb: omdb, plex: plex}
+	registrationCode := os.Getenv("REGISTRATION_CODE")
+	if registrationCode == "" {
+		log.Print("REGISTRATION_CODE not set — anyone who can reach the app can create an account")
+	}
+
+	app := &App{store: &Store{pool: pool}, tmpl: tmpl, omdb: omdb, plex: plex, registrationCode: registrationCode}
 
 	static, err := fs.Sub(staticFS, "static")
 	if err != nil {
@@ -141,4 +148,19 @@ func mustConnect(url string) *pgxpool.Pool {
 	}
 	log.Fatalf("could not connect to database: %v", err)
 	return nil
+}
+
+// setupLogging makes slog the default logger at the given level (debug, info,
+// warn or error; empty means info). The standard log package is routed through
+// it too, so existing log.Printf calls appear as info.
+func setupLogging(levelName string) {
+	var level slog.Level
+	var badLevel bool
+	if levelName != "" && level.UnmarshalText([]byte(levelName)) != nil {
+		level, badLevel = slog.LevelInfo, true
+	}
+	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level})))
+	if badLevel {
+		slog.Warn("unknown LOG_LEVEL, using info", "value", levelName)
+	}
 }

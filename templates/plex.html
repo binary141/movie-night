@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Movie Night — Plex search</title>
+  <script src="https://unpkg.com/htmx.org@2.0.4"></script>
   {{template "style"}}
 </head>
 <body>
@@ -15,6 +16,7 @@
     {{else}}
     {{template "plex-toolbar" .}}
 
+    <div id="plex-results">
     {{if not .Query}}
     <div class="empty">
       <strong>Search your library</strong>
@@ -47,6 +49,7 @@
     <p class="muted" style="margin-top: 1rem">Showing the first {{.Limit}} titles. Narrow the search to find more.</p>
     {{end}}
     {{end}}
+    </div>
     {{end}}
   </main>
 </body>

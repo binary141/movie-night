@@ -27,6 +27,10 @@
       <h2>New here?</h2>
       <p class="muted" style="margin-bottom: 1rem">Create an account to start your own lists.</p>
       <form class="stack" method="post" action="/register">
+        {{if .CodeRequired}}
+        <label class="field"><span>Registration code</span>
+          <input type="text" name="code" required autocomplete="off"></label>
+        {{end}}
         <label class="field"><span>Username</span>
           <input type="text" name="username" maxlength="50" required autocomplete="username"></label>
         <label class="field"><span>Password <span class="muted">(4+ characters)</span></span>
