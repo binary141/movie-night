@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Movie Night — {{.Library.Name}}</title>
+  <script src="https://unpkg.com/htmx.org@2.0.4"></script>
+  {{template "style"}}
+</head>
+<body>
+  {{template "nav" (nav "libraries" .Username)}}
+  <main>
+    {{template "library-head" .}}
+    {{if .Library.Custom}}
+    {{template "add-title" (addTitle (printf "/libraries/%d" .Library.ID) "Add to this library" true)}}
+    {{end}}
+    {{template "library-toolbar" .}}
+
+    {{if .CopyTargets}}
+    <div class="copy-bar">
+      <span class="muted" id="copy-count" role="status"></span>
+      <button type="button" class="text" data-select="all">Select all</button>
+      <button type="button" class="text" data-select="none">Clear</button>
+      <button type="button" class="primary" id="copy-button"
+              onclick="document.getElementById('copy-dialog').showModal()">Copy to…</button>
+    </div>
+    <dialog id="copy-dialog" class="modal" onclick="if (event.target === this) this.close()">
+      <div class="modal-body">
+        <h3>Copy to which library?</h3>
+        <p class="muted" id="copy-summary"></p>
+        {{/* The poster checkboxes join this form by id, so they needn't be inside it. */}}
+        <form id="copy-form" method="post" action="/libraries/{{.Library.ID}}/copy">
+          <div class="section-checks">
+            {{range .CopyTargets}}
+            <label class="section-check">
+              <input type="radio" name="to" value="{{.ID}}" required{{if eq (len $.CopyTargets) 1}} checked{{end}}> {{.Name}}
+            </label>
+            {{end}}
+          </div>
+          <div class="modal-actions">
+            <button type="button" onclick="this.closest('dialog').close()">Cancel</button>
+            <button type="submit" class="primary">Copy</button>
+          </div>
+        </form>
+      </div>
+    </dialog>
+    {{end}}
+
+    <div id="library-results">
+    {{if ne .Show "series"}}
+    <h2 class="section-title">Movies <span class="chip">{{len .Movies}}</span></h2>
+    {{if .Movies}}
+    <ul class="gallery">
+      {{range .Movies}}<li class="g-item"><label class="g-select">{{if $.CopyTargets}}<input type="checkbox" class="g-check" name="item" value="{{.ID}}" form="copy-form" aria-label="Select {{.Title}}">{{end}}{{template "gallery-item" .}}</label>{{if $.Library.Custom}}{{template "remove-item" (removeItem $.Library.ID .ID .Title)}}{{end}}</li>{{end}}
+    </ul>
+    {{else}}
+    <p class="muted">No movies{{if .Query}} match “{{.Query}}”{{end}}.</p>
+    {{end}}
+    {{end}}
+
+    {{if ne .Show "movie"}}
+    <h2 class="section-title">TV shows <span class="chip">{{len .Shows}}</span></h2>
+    {{if .Shows}}
+    <ul class="gallery">
+      {{range .Shows}}<li class="g-item"><label class="g-select">{{if $.CopyTargets}}<input type="checkbox" class="g-check" name="item" value="{{.ID}}" form="copy-form" aria-label="Select {{.Title}}">{{end}}{{template "gallery-item" .}}</label>{{if $.Library.Custom}}{{template "remove-item" (removeItem $.Library.ID .ID .Title)}}{{end}}</li>{{end}}
+    </ul>
+    {{else}}
+    <p class="muted">No TV shows{{if .Query}} match “{{.Query}}”{{end}}.</p>
+    {{end}}
+    {{end}}
+
+    {{if .Truncated}}
+    <p class="muted" style="margin-top: 1rem">Showing the first {{.Limit}} titles. Filter by title to find more.</p>
+    {{end}}
+    </div>
+  </main>
+  {{template "confirm"}}
+  {{if .CopyTargets}}
+  <script>
+    (function () {
+      var boxes = () => document.querySelectorAll(".g-check");
+      function update() {
+        var n = document.querySelectorAll(".g-check:checked").length;
+        document.getElementById("copy-count").textContent = n + " selected";
+        document.getElementById("copy-summary").textContent =
+          "Copying " + n + (n === 1 ? " title" : " titles") + " from this library.";
+        document.getElementById("copy-button").disabled = n === 0;
+      }
+      document.querySelectorAll("[data-select]").forEach(function (button) {
+        button.addEventListener("click", function () {
+          boxes().forEach(box => box.checked = button.dataset.select === "all");
+          update();
+        });
+      });
+      document.addEventListener("change", update);
+      // Filtering swaps in new, unticked results.
+      document.addEventListener("htmx:afterSettle", update);
+      window.addEventListener("pageshow", update);
+    })();
+  </script>
+  {{end}}
+</body>
+</html>
+{{define "gallery-item"}}
+{{if .ImageURL}}
+<img class="g-poster" src="{{.ImageURL}}" alt="" loading="lazy">
+{{else}}
+<div class="g-poster">🎬</div>
+{{end}}
+<div class="g-title">{{.Title}}</div>
+{{if .Year}}<div class="g-year">{{.Year}}</div>{{end}}
+{{template "section-chips" .}}
+{{end}}
+{{define "remove-item"}}
+<form method="post" action="/libraries/{{.LibraryID}}/items/{{.ItemID}}/delete" data-confirm="Remove “{{.Title}}” from this library?">
+  <button type="submit" class="sm danger">Remove</button>
+</form>
+{{end}}

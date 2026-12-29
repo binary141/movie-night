@@ -45,26 +45,6 @@ func NewPlex(baseURL, token string) *Plex {
 	}
 }
 
-// PlexMovie is one movie or TV show in the Plex library, with the metadata Plex already
-// has for it. Plex's poster is stored as a path and fetched through the app,
-// since it needs the server token.
-type PlexMovie struct {
-	MediaType     string   // mediaMovie or mediaSeries
-	Library       string   // name of the Plex library section it's in
-	Libraries     []string // every library holding this title, set when duplicates are merged
-	RatingKey     string
-	Title         string
-	Year          string
-	IMDbID        string
-	ContentRating string
-	Rating        string
-	Runtime       string
-	Genres        string
-	Director      string
-	Summary       string
-	Thumb         string
-}
-
 // getJSON fetches a Plex API path and decodes the JSON body into out.
 func (p *Plex) getJSON(ctx context.Context, path string, query url.Values, out any) error {
 	u := p.baseURL + path
@@ -93,7 +73,7 @@ func (p *Plex) getJSON(ctx context.Context, path string, query url.Values, out a
 
 // ListLibrary returns every movie and TV show in the server's movie and show
 // sections, each tagged with its media type.
-func (p *Plex) ListLibrary(ctx context.Context) ([]PlexMovie, error) {
+func (p *Plex) ListLibrary(ctx context.Context) ([]LibraryItem, error) {
 	var sections struct {
 		MediaContainer struct {
 			Directory []struct {
@@ -108,7 +88,7 @@ func (p *Plex) ListLibrary(ctx context.Context) ([]PlexMovie, error) {
 	}
 	slog.Debug("plex sections found", "count", len(sections.MediaContainer.Directory))
 
-	var movies []PlexMovie
+	var movies []LibraryItem
 	for _, dir := range sections.MediaContainer.Directory {
 		var mediaType, itemType string
 		switch dir.Type {
@@ -155,10 +135,10 @@ func (p *Plex) ListLibrary(ctx context.Context) ([]PlexMovie, error) {
 		}
 		withoutIMDb := 0
 		for _, m := range body.MediaContainer.Metadata {
-			movie := PlexMovie{
+			movie := LibraryItem{
 				MediaType:     mediaType,
-				Library:       dir.Title,
-				RatingKey:     m.RatingKey,
+				Section:       dir.Title,
+				ExternalKey:   m.RatingKey,
 				Title:         m.Title,
 				ContentRating: m.ContentRating,
 				Summary:       m.Summary,
@@ -239,10 +219,4 @@ func (p *Plex) Image(ctx context.Context, path string) (io.ReadCloser, string, e
 		return nil, "", fmt.Errorf("plex image %s: status %d", path, resp.StatusCode)
 	}
 	return resp.Body, resp.Header.Get("Content-Type"), nil
-}
-
-// PlexLibrary is a Plex library section seen in the last sync.
-type PlexLibrary struct {
-	Name     string
-	Excluded bool
 }

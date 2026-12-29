@@ -10,11 +10,9 @@ import (
 	"html/template"
 	"io"
 	"log"
-	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
@@ -329,8 +327,11 @@ type listData struct {
 	Members     []ListMember // only loaded for the owner
 	MemberError string
 	Items       []ListItem
-	PlexEnabled bool
-	MissingOnly bool
+	Libraries   []Library
+	// Missing is the list filter: "" shows everything, missingAny the titles in
+	// no library, and a library id the titles not in that library.
+	Missing     string
+	MissingName string // name of the library being filtered on
 }
 
 func (a *App) listsPage(w http.ResponseWriter, r *http.Request) {
@@ -436,26 +437,28 @@ func (a *App) listPage(w http.ResponseWriter, r *http.Request) {
 		items[i].Comments = commentsByItem[items[i].ID]
 	}
 
-	data := listData{}
-	if a.plex != nil {
-		inPlex, err := a.store.ListItemsInPlex(r.Context(), list.ID)
+	libraries, err := a.store.Libraries(r.Context())
+	if err != nil {
+		a.serverError(w, err)
+		return
+	}
+	data := listData{Libraries: libraries}
+	if len(libraries) > 0 {
+		inLibraries, err := a.store.ListItemLibraries(r.Context(), list.ID)
 		if err != nil {
 			a.serverError(w, err)
 			return
 		}
-		data.PlexEnabled = true
-		// "missing" shows only the items that aren't in the Plex library.
-		missingOnly := r.URL.Query().Get("missing") == "1"
-		kept := items[:0]
-		for _, item := range items {
-			item.InPlex = inPlex[item.ID]
-			if missingOnly && item.InPlex {
-				continue
-			}
-			kept = append(kept, item)
+		missing := r.URL.Query().Get("missing")
+		if missing == missingAny {
+			data.Missing = missingAny
 		}
-		items = kept
-		data.MissingOnly = missingOnly
+		for _, library := range libraries {
+			if missing == strconv.Itoa(library.ID) {
+				data.Missing, data.MissingName = missing, library.Name
+			}
+		}
+		items = filterByLibrary(items, inLibraries, data.Missing, data.MissingName)
 	}
 
 	user := currentUser(r)
@@ -587,13 +590,53 @@ func (a *App) deleteList(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/lists", http.StatusSeeOther)
 }
 
-type listSearchData struct {
-	ListID    int
+type titleSearchData struct {
+	Base      string // path of the list or library being added to
 	MediaType string
 	Results   []SearchResult
 	HasMore   bool
 	NextPages int
 	Message   string
+}
+
+// titleSearchForm is the validated query of an add-a-title search box.
+type titleSearchForm struct {
+	Query     string
+	MediaType string
+	Pages     int
+}
+
+func parseTitleSearch(r *http.Request) (titleSearchForm, error) {
+	mediaType, ok := parseMediaType(r.FormValue("type"))
+	if !ok {
+		return titleSearchForm{}, errors.New("bad media type")
+	}
+	pages, ok := parsePages(r.FormValue("pages"))
+	if !ok {
+		return titleSearchForm{}, errors.New("bad pages")
+	}
+	return titleSearchForm{Query: strings.TrimSpace(r.FormValue("title")), MediaType: mediaType, Pages: pages}, nil
+}
+
+// titleSearch finds OMDb matches for an add-a-title box. A failed search is
+// reported in the returned Message.
+func (a *App) titleSearch(ctx context.Context, base string, form titleSearchForm) titleSearchData {
+	data := titleSearchData{Base: base, MediaType: form.MediaType, NextPages: form.Pages + 1}
+	if len(form.Query) < 2 {
+		return data
+	}
+	found, err := a.searchPages(ctx, form.Query, form.MediaType, form.Pages)
+	switch {
+	case errors.Is(err, errSearchDisabled):
+		data.Message = "Movie search is not configured — set OMDB_API_KEY in .env, or use the manual form below."
+	case err != nil:
+		log.Printf("omdb search %q: %v", form.Query, err)
+		data.Message = "Search failed — use the manual form below."
+	default:
+		data.Results = found.Results
+		data.HasMore = found.HasMore
+	}
+	return data
 }
 
 // listSearch renders OMDb matches for the list's add-a-movie box. Only people
@@ -603,34 +646,40 @@ func (a *App) listSearch(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	form, err := parseTitleSearch(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	a.render(w, "title-search-results", a.titleSearch(r.Context(), fmt.Sprintf("/lists/%d", list.ID), form))
+}
+
+// titleForm is a validated movie or show submitted to be added.
+type titleForm struct {
+	Title     string
+	Year      string
+	Poster    string
+	ImdbID    string
+	MediaType string
+}
+
+func parseTitleForm(r *http.Request) (titleForm, error) {
 	mediaType, ok := parseMediaType(r.FormValue("type"))
 	if !ok {
-		http.Error(w, "bad media type", http.StatusBadRequest)
-		return
+		return titleForm{}, errors.New("bad media type")
 	}
-	pages, ok := parsePages(r.FormValue("pages"))
-	if !ok {
-		http.Error(w, "bad pages", http.StatusBadRequest)
-		return
+	form := titleForm{
+		Title:     strings.TrimSpace(r.FormValue("title")),
+		Year:      strings.TrimSpace(r.FormValue("year")),
+		Poster:    strings.TrimSpace(r.FormValue("poster")),
+		ImdbID:    strings.TrimSpace(r.FormValue("imdbid")),
+		MediaType: mediaType,
 	}
-	data := listSearchData{ListID: list.ID, MediaType: mediaType, NextPages: pages + 1}
-	query := strings.TrimSpace(r.FormValue("title"))
-	if len(query) < 2 {
-		a.render(w, "list-search-results", data)
-		return
+	if form.Title == "" || len(form.Title) > maxFilmTitleLen || len(form.Year) > maxYearLen ||
+		len(form.Poster) > maxPosterLen || len(form.ImdbID) > maxImdbIDLen {
+		return titleForm{}, errors.New("title must be 1-200 characters, year at most 20, poster at most 500")
 	}
-	found, err := a.searchPages(r.Context(), query, mediaType, pages)
-	switch {
-	case errors.Is(err, errSearchDisabled):
-		data.Message = "Movie search is not configured — set OMDB_API_KEY in .env, or use the manual form below."
-	case err != nil:
-		log.Printf("list omdb search %q: %v", query, err)
-		data.Message = "Search failed — use the manual form below."
-	default:
-		data.Results = found.Results
-		data.HasMore = found.HasMore
-	}
-	a.render(w, "list-search-results", data)
+	return form, nil
 }
 
 func (a *App) addListItem(w http.ResponseWriter, r *http.Request) {
@@ -638,22 +687,13 @@ func (a *App) addListItem(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	title := strings.TrimSpace(r.FormValue("title"))
-	year := strings.TrimSpace(r.FormValue("year"))
-	poster := strings.TrimSpace(r.FormValue("poster"))
-	imdbID := strings.TrimSpace(r.FormValue("imdbid"))
-	mediaType, ok := parseMediaType(r.FormValue("type"))
-	if !ok {
-		http.Error(w, "bad media type", http.StatusBadRequest)
+	form, err := parseTitleForm(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	if title == "" || len(title) > maxFilmTitleLen || len(year) > maxYearLen ||
-		len(poster) > maxPosterLen || len(imdbID) > maxImdbIDLen {
-		http.Error(w, "title must be 1-200 characters, year at most 20, poster at most 500", http.StatusBadRequest)
-		return
-	}
-	details := a.lookupTitleDetails(r.Context(), mediaType, imdbID, title)
-	if err := a.store.AddListItem(r.Context(), list.ID, title, year, poster, mediaType, details); err != nil {
+	details := a.lookupTitleDetails(r.Context(), form.MediaType, form.ImdbID, form.Title)
+	if err := a.store.AddListItem(r.Context(), list.ID, form.Title, form.Year, form.Poster, form.MediaType, details); err != nil {
 		a.serverError(w, err)
 		return
 	}
@@ -759,7 +799,7 @@ func (a *App) removeListMember(w http.ResponseWriter, r *http.Request) {
 
 // navData feeds the shared top navigation.
 type navData struct {
-	Active   string // "lists" or "plex"
+	Active   string // "lists" or "libraries"
 	Username string
 	Initial  string // first letter of the username, for the avatar
 }
@@ -768,188 +808,6 @@ type navData struct {
 func newNav(active, username string) navData {
 	initial, _ := utf8.DecodeRuneInString(username)
 	return navData{Active: active, Username: username, Initial: strings.ToUpper(string(initial))}
-}
-
-// --- plex ---
-
-type plexData struct {
-	Username   string
-	Enabled    bool
-	ReturnPath string // page to come back to after saving the library filter
-	Libraries  []PlexLibrary
-	Query      string
-	Movies     []PlexMovie
-	Shows      []PlexMovie
-	Truncated  bool
-	Limit      int
-	HasSynced  bool
-	LastSynced time.Time
-}
-
-// plexLibraryData loads the synced Plex library. It reads only the stored copy,
-// so it doesn't depend on Plex being reachable. With browseAll false, an empty
-// query loads nothing: search is for finding a title, and the gallery is the
-// way to browse everything.
-func (a *App) plexLibraryData(r *http.Request, browseAll bool) (plexData, error) {
-	data := plexData{
-		Username:   currentUser(r).Username,
-		Enabled:    a.plex != nil,
-		Query:      strings.TrimSpace(r.FormValue("q")),
-		ReturnPath: "/plex",
-	}
-	if browseAll {
-		data.ReturnPath = "/plex/gallery"
-	}
-	if !data.Enabled {
-		return data, nil
-	}
-	if data.Query == "" && !browseAll {
-		// Search without a query shows no results, but still needs the library
-		// list so the exclusion checkboxes can be drawn.
-		libraries, err := a.store.PlexLibraryNames(r.Context())
-		if err != nil {
-			return plexData{}, err
-		}
-		data.Libraries = libraries
-		lastSynced, hasSynced, err := a.store.PlexLastSynced(r.Context())
-		if err != nil {
-			return plexData{}, err
-		}
-		data.HasSynced = hasSynced
-		data.LastSynced = lastSynced
-		return data, nil
-	}
-	lastSynced, hasSynced, err := a.store.PlexLastSynced(r.Context())
-	if err != nil {
-		return plexData{}, err
-	}
-	data.HasSynced = hasSynced
-	data.LastSynced = lastSynced
-
-	libraries, err := a.store.PlexLibraryNames(r.Context())
-	if err != nil {
-		return plexData{}, err
-	}
-	data.Libraries = libraries
-
-	library, err := a.store.ListPlexLibrary(r.Context(), data.Query)
-	if err != nil {
-		return plexData{}, err
-	}
-	if len(library) > maxPlexLibraryResults {
-		library = library[:maxPlexLibraryResults]
-		data.Truncated = true
-		data.Limit = maxPlexLibraryResults
-	}
-	for _, item := range mergeDuplicates(library) {
-		if item.MediaType == mediaSeries {
-			data.Shows = append(data.Shows, item)
-		} else {
-			data.Movies = append(data.Movies, item)
-		}
-	}
-	return data, nil
-}
-
-// mergeDuplicates collapses copies of the same title into one entry that lists
-// every library holding a copy. Copies match on IMDb id, or on title and year
-// when there's no id. The first copy seen supplies the card's details.
-func mergeDuplicates(items []PlexMovie) []PlexMovie {
-	merged := make([]PlexMovie, 0, len(items))
-	seen := make(map[string]int, len(items))
-	for _, item := range items {
-		key := strings.ToLower(item.MediaType + "|" + item.Title + "|" + item.Year)
-		if item.IMDbID != "" {
-			key = item.MediaType + "|imdb:" + item.IMDbID
-		}
-		i, ok := seen[key]
-		if !ok {
-			seen[key] = len(merged)
-			item.Libraries = []string{item.Library}
-			merged = append(merged, item)
-			continue
-		}
-		merged[i].Libraries = append(merged[i].Libraries, item.Library)
-	}
-	return merged
-}
-
-// plexPage searches the Plex library by title.
-func (a *App) plexPage(w http.ResponseWriter, r *http.Request) {
-	data, err := a.plexLibraryData(r, false)
-	if err != nil {
-		a.serverError(w, err)
-		return
-	}
-	a.render(w, "plex.html", data)
-}
-
-// plexGallery browses the whole library as a grid of posters, optionally
-// narrowed by title.
-func (a *App) plexGallery(w http.ResponseWriter, r *http.Request) {
-	data, err := a.plexLibraryData(r, true)
-	if err != nil {
-		a.serverError(w, err)
-		return
-	}
-	a.render(w, "plex-gallery.html", data)
-}
-
-// plexLibraries saves which libraries are included in search and the gallery.
-// The form lists the included ones; anything else seen in the last sync is
-// excluded. Only names from the local database are accepted.
-func (a *App) plexLibraries(w http.ResponseWriter, r *http.Request) {
-	if err := r.ParseForm(); err != nil {
-		http.Error(w, "bad form", http.StatusBadRequest)
-		return
-	}
-	libraries, err := a.store.PlexLibraryNames(r.Context())
-	if err != nil {
-		a.serverError(w, err)
-		return
-	}
-	included := make(map[string]bool, len(r.PostForm["include"]))
-	for _, name := range r.PostForm["include"] {
-		included[name] = true
-	}
-	var excluded []string
-	for _, l := range libraries {
-		if !included[l.Name] {
-			excluded = append(excluded, l.Name)
-		}
-	}
-	if err := a.store.SetExcludedPlexLibraries(r.Context(), excluded); err != nil {
-		a.serverError(w, err)
-		return
-	}
-	// Only return to pages that show the library filter.
-	back := r.PostFormValue("return")
-	if back != "/plex/gallery" {
-		back = "/plex"
-	}
-	http.Redirect(w, r, back, http.StatusSeeOther)
-}
-
-// plexSync reads the Plex movie and show libraries and replaces the stored copy.
-func (a *App) plexSync(w http.ResponseWriter, r *http.Request) {
-	if a.plex == nil {
-		http.Error(w, "Plex is not configured", http.StatusServiceUnavailable)
-		return
-	}
-	start := time.Now()
-	slog.Debug("plex sync started", "user", currentUser(r).Username)
-	library, err := a.plex.ListLibrary(r.Context())
-	if err != nil {
-		a.serverError(w, err)
-		return
-	}
-	slog.Debug("plex library fetched", "items", len(library), "elapsed", time.Since(start).Round(time.Millisecond))
-	if err := a.store.ReplacePlexLibrary(r.Context(), library); err != nil {
-		a.serverError(w, err)
-		return
-	}
-	slog.Info("plex sync finished", "items", len(library), "duration", time.Since(start).Round(time.Millisecond))
-	http.Redirect(w, r, "/plex", http.StatusSeeOther)
 }
 
 // plexThumb serves a synced movie's poster through the app, so the Plex token

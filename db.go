@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"log/slog"
 	"strings"
 	"time"
 
@@ -78,33 +77,94 @@ ALTER TABLE list_items ADD COLUMN IF NOT EXISTS media_type TEXT NOT NULL DEFAULT
 ALTER TABLE list_items DROP CONSTRAINT IF EXISTS list_items_list_id_title_year_key;
 CREATE UNIQUE INDEX IF NOT EXISTS list_items_list_title_year_type ON list_items (list_id, title, year, media_type);
 
--- Libraries the user has left out of search and the gallery, by library name.
-CREATE TABLE IF NOT EXISTS plex_excluded_libraries (
-	library TEXT PRIMARY KEY
+-- A library is a collection of titles people own. A 'plex' library is filled by
+-- syncing; a 'custom' one is edited by hand. All libraries are visible to
+-- every signed-in user.
+CREATE TABLE IF NOT EXISTS libraries (
+	id SERIAL PRIMARY KEY,
+	name TEXT NOT NULL,
+	kind TEXT NOT NULL CHECK (kind IN ('plex', 'custom')),
+	created_by INT REFERENCES users(id) ON DELETE SET NULL,
+	synced_at TIMESTAMPTZ,
+	created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+CREATE UNIQUE INDEX IF NOT EXISTS libraries_name ON libraries (lower(name));
+CREATE UNIQUE INDEX IF NOT EXISTS libraries_one_plex ON libraries (kind) WHERE kind = 'plex';
 
--- The Plex library as last synced. Rows are replaced wholesale on each sync.
-CREATE TABLE IF NOT EXISTS plex_movies (
-	rating_key TEXT PRIMARY KEY,
+-- external_key is the item's id on the server it was synced from, and empty for
+-- items in custom libraries. section is the server's own grouping (a Plex
+-- library section). Synced rows are replaced wholesale on each sync.
+CREATE TABLE IF NOT EXISTS library_items (
+	id SERIAL PRIMARY KEY,
+	library_id INT NOT NULL REFERENCES libraries(id) ON DELETE CASCADE,
+	external_key TEXT NOT NULL DEFAULT '',
+	section TEXT NOT NULL DEFAULT '',
+	media_type TEXT NOT NULL DEFAULT 'movie',
 	title TEXT NOT NULL,
 	year TEXT NOT NULL DEFAULT '',
-	imdb_id TEXT NOT NULL DEFAULT ''
+	imdb_id TEXT NOT NULL DEFAULT '',
+	content_rating TEXT NOT NULL DEFAULT '',
+	rating TEXT NOT NULL DEFAULT '',
+	runtime TEXT NOT NULL DEFAULT '',
+	genres TEXT NOT NULL DEFAULT '',
+	director TEXT NOT NULL DEFAULT '',
+	summary TEXT NOT NULL DEFAULT '',
+	thumb TEXT NOT NULL DEFAULT '',
+	poster TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS library_items_library ON library_items (library_id);
+CREATE INDEX IF NOT EXISTS library_items_imdb ON library_items (imdb_id) WHERE imdb_id <> '';
+CREATE UNIQUE INDEX IF NOT EXISTS library_items_manual ON library_items (library_id, media_type, lower(title), year) WHERE external_key = '';
+
+-- Server sections left out of search, the gallery and imports.
+CREATE TABLE IF NOT EXISTS library_excluded_sections (
+	library_id INT NOT NULL REFERENCES libraries(id) ON DELETE CASCADE,
+	section TEXT NOT NULL,
+	PRIMARY KEY (library_id, section)
 );
 
-ALTER TABLE plex_movies ADD COLUMN IF NOT EXISTS content_rating TEXT NOT NULL DEFAULT '';
-ALTER TABLE plex_movies ADD COLUMN IF NOT EXISTS rating TEXT NOT NULL DEFAULT '';
-ALTER TABLE plex_movies ADD COLUMN IF NOT EXISTS runtime TEXT NOT NULL DEFAULT '';
-ALTER TABLE plex_movies ADD COLUMN IF NOT EXISTS genres TEXT NOT NULL DEFAULT '';
-ALTER TABLE plex_movies ADD COLUMN IF NOT EXISTS director TEXT NOT NULL DEFAULT '';
-ALTER TABLE plex_movies ADD COLUMN IF NOT EXISTS summary TEXT NOT NULL DEFAULT '';
-ALTER TABLE plex_movies ADD COLUMN IF NOT EXISTS media_type TEXT NOT NULL DEFAULT 'movie';
-ALTER TABLE plex_movies ADD COLUMN IF NOT EXISTS library TEXT NOT NULL DEFAULT '';
-ALTER TABLE plex_movies ADD COLUMN IF NOT EXISTS thumb TEXT NOT NULL DEFAULT '';
+-- One-time move of the Plex-only tables used before libraries existed.
+DO $$
+DECLARE
+	plex_id INT;
+BEGIN
+	IF to_regclass('plex_movies') IS NULL THEN
+		RETURN;
+	END IF;
 
-CREATE TABLE IF NOT EXISTS plex_sync (
-	id INT PRIMARY KEY DEFAULT 1 CHECK (id = 1),
-	synced_at TIMESTAMPTZ NOT NULL
-);
+	ALTER TABLE plex_movies ADD COLUMN IF NOT EXISTS content_rating TEXT NOT NULL DEFAULT '';
+	ALTER TABLE plex_movies ADD COLUMN IF NOT EXISTS rating TEXT NOT NULL DEFAULT '';
+	ALTER TABLE plex_movies ADD COLUMN IF NOT EXISTS runtime TEXT NOT NULL DEFAULT '';
+	ALTER TABLE plex_movies ADD COLUMN IF NOT EXISTS genres TEXT NOT NULL DEFAULT '';
+	ALTER TABLE plex_movies ADD COLUMN IF NOT EXISTS director TEXT NOT NULL DEFAULT '';
+	ALTER TABLE plex_movies ADD COLUMN IF NOT EXISTS summary TEXT NOT NULL DEFAULT '';
+	ALTER TABLE plex_movies ADD COLUMN IF NOT EXISTS media_type TEXT NOT NULL DEFAULT 'movie';
+	ALTER TABLE plex_movies ADD COLUMN IF NOT EXISTS library TEXT NOT NULL DEFAULT '';
+	ALTER TABLE plex_movies ADD COLUMN IF NOT EXISTS thumb TEXT NOT NULL DEFAULT '';
+
+	-- Plex may never have been used, in which case there is nothing to keep.
+	IF EXISTS (SELECT 1 FROM plex_movies) THEN
+		INSERT INTO libraries (name, kind) VALUES ('Plex', 'plex') RETURNING id INTO plex_id;
+
+		INSERT INTO library_items (library_id, external_key, section, media_type, title, year, imdb_id,
+			content_rating, rating, runtime, genres, director, summary, thumb)
+		SELECT plex_id, rating_key, library, media_type, title, year, imdb_id,
+			content_rating, rating, runtime, genres, director, summary, thumb
+		FROM plex_movies;
+
+		IF to_regclass('plex_sync') IS NOT NULL THEN
+			UPDATE libraries SET synced_at = (SELECT synced_at FROM plex_sync WHERE id = 1) WHERE id = plex_id;
+		END IF;
+		IF to_regclass('plex_excluded_libraries') IS NOT NULL THEN
+			INSERT INTO library_excluded_sections (library_id, section)
+			SELECT plex_id, library FROM plex_excluded_libraries;
+		END IF;
+	END IF;
+
+	DROP TABLE plex_movies;
+	DROP TABLE IF EXISTS plex_sync;
+	DROP TABLE IF EXISTS plex_excluded_libraries;
+END $$;
 
 CREATE TABLE IF NOT EXISTS list_comments (
 	id SERIAL PRIMARY KEY,
@@ -145,8 +205,8 @@ type ListItem struct {
 	Plot       string
 	ImdbRating string
 	Comments   []ListComment
-	// InPlex is set by the list page when Plex is configured.
-	InPlex bool
+	// InLibraries names the libraries holding this title, set by the list page.
+	InLibraries []string
 }
 
 // ListComment is a note on a list item, e.g. "we should get the director's cut".
@@ -158,9 +218,6 @@ type ListComment struct {
 	Body      string
 	CreatedAt time.Time
 }
-
-// plexStoreLogEvery is how many stored items pass between sync progress logs.
-const plexStoreLogEvery = 100
 
 // likeEscaper escapes user text for use inside a LIKE or ILIKE pattern.
 var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
@@ -446,178 +503,6 @@ func (s *Store) DeleteListComment(ctx context.Context, listID, commentID, userID
 		return false, err
 	}
 	return tag.RowsAffected() > 0, nil
-}
-
-// ReplacePlexLibrary swaps the stored Plex library for movies and records when
-// the sync happened. It runs in one transaction so readers never see a half
-// sync.
-func (s *Store) ReplacePlexLibrary(ctx context.Context, movies []PlexMovie) error {
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-
-	slog.Debug("plex store starting", "items", len(movies))
-	if _, err := tx.Exec(ctx, `DELETE FROM plex_movies`); err != nil {
-		return err
-	}
-	for i, m := range movies {
-		if _, err := tx.Exec(ctx,
-			`INSERT INTO plex_movies (rating_key, title, year, imdb_id, content_rating, rating, runtime, genres, director, summary, thumb, media_type, library)
-			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
-			m.RatingKey, m.Title, m.Year, m.IMDbID, m.ContentRating, m.Rating, m.Runtime,
-			m.Genres, m.Director, m.Summary, m.Thumb, m.MediaType, m.Library); err != nil {
-			return err
-		}
-		if stored := i + 1; stored%plexStoreLogEvery == 0 && stored < len(movies) {
-			slog.Debug("plex store progress", "stored", stored, "of", len(movies))
-		}
-	}
-	if _, err := tx.Exec(ctx,
-		`INSERT INTO plex_sync (id, synced_at) VALUES (1, now())
-		 ON CONFLICT (id) DO UPDATE SET synced_at = EXCLUDED.synced_at`); err != nil {
-		return err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return err
-	}
-	slog.Debug("plex store committed", "items", len(movies))
-	return nil
-}
-
-// PlexLastSynced returns when the library was last synced, or false if it never
-// has been.
-func (s *Store) PlexLastSynced(ctx context.Context) (time.Time, bool, error) {
-	var t time.Time
-	err := s.pool.QueryRow(ctx, `SELECT synced_at FROM plex_sync WHERE id = 1`).Scan(&t)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return time.Time{}, false, nil
-	}
-	if err != nil {
-		return time.Time{}, false, err
-	}
-	return t, true, nil
-}
-
-// maxPlexLibraryResults caps how many library entries one page shows. Narrow
-// the list with search if your library is bigger than this.
-const maxPlexLibraryResults = 1000
-
-// ListPlexLibrary returns synced Plex movies and shows whose title contains
-// query (all of them when query is empty), ordered by title. It fetches one
-// extra row so the caller can tell when the list was cut short.
-func (s *Store) ListPlexLibrary(ctx context.Context, query string) ([]PlexMovie, error) {
-	pattern := "%" + likeEscaper.Replace(query) + "%"
-	rows, err := s.pool.Query(ctx,
-		`SELECT media_type, rating_key, title, year, imdb_id, content_rating, rating, runtime, genres, director, summary, thumb, library
-		 FROM plex_movies
-		 WHERE title ILIKE $1
-		   AND library NOT IN (SELECT library FROM plex_excluded_libraries)
-		 ORDER BY lower(title), year, rating_key
-		 LIMIT $2`, pattern, maxPlexLibraryResults+1)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var movies []PlexMovie
-	for rows.Next() {
-		var m PlexMovie
-		if err := rows.Scan(&m.MediaType, &m.RatingKey, &m.Title, &m.Year, &m.IMDbID, &m.ContentRating, &m.Rating,
-			&m.Runtime, &m.Genres, &m.Director, &m.Summary, &m.Thumb, &m.Library); err != nil {
-			return nil, err
-		}
-		movies = append(movies, m)
-	}
-	return movies, rows.Err()
-}
-
-// ListItemsInPlex reports, for each item on the list, whether it is in the
-// synced Plex library. An item matches on IMDb id when it has one, otherwise on
-// title and year.
-func (s *Store) ListItemsInPlex(ctx context.Context, listID int) (map[int]bool, error) {
-	rows, err := s.pool.Query(ctx,
-		`SELECT i.id, EXISTS (
-		   SELECT 1 FROM plex_movies p
-		   WHERE (i.imdb_id <> '' AND p.imdb_id = i.imdb_id)
-		      OR (lower(p.title) = lower(i.title) AND p.year = i.year)
-		 )
-		 FROM list_items i WHERE i.list_id = $1`, listID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	inPlex := make(map[int]bool)
-	for rows.Next() {
-		var id int
-		var ok bool
-		if err := rows.Scan(&id, &ok); err != nil {
-			return nil, err
-		}
-		inPlex[id] = ok
-	}
-	return inPlex, rows.Err()
-}
-
-// PlexThumbPath returns the stored poster path for a Plex movie, or false if
-// the movie isn't in the synced library or has no poster.
-func (s *Store) PlexThumbPath(ctx context.Context, ratingKey string) (string, bool, error) {
-	var thumb string
-	err := s.pool.QueryRow(ctx,
-		`SELECT thumb FROM plex_movies WHERE rating_key = $1`, ratingKey).Scan(&thumb)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", false, nil
-	}
-	if err != nil {
-		return "", false, err
-	}
-	return thumb, thumb != "", nil
-}
-
-// PlexLibraryNames returns every library seen in the last sync, sorted, with
-// whether it is excluded from search and the gallery. Both come from the local
-// database, so this never calls Plex.
-func (s *Store) PlexLibraryNames(ctx context.Context) ([]PlexLibrary, error) {
-	rows, err := s.pool.Query(ctx,
-		`SELECT l.library, EXISTS (SELECT 1 FROM plex_excluded_libraries e WHERE e.library = l.library)
-		 FROM (SELECT DISTINCT library FROM plex_movies WHERE library <> '') l
-		 ORDER BY l.library`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var libraries []PlexLibrary
-	for rows.Next() {
-		var l PlexLibrary
-		if err := rows.Scan(&l.Name, &l.Excluded); err != nil {
-			return nil, err
-		}
-		libraries = append(libraries, l)
-	}
-	return libraries, rows.Err()
-}
-
-// SetExcludedPlexLibraries replaces the set of excluded libraries.
-func (s *Store) SetExcludedPlexLibraries(ctx context.Context, excluded []string) error {
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-
-	if _, err := tx.Exec(ctx, `DELETE FROM plex_excluded_libraries`); err != nil {
-		return err
-	}
-	for _, name := range excluded {
-		if _, err := tx.Exec(ctx,
-			`INSERT INTO plex_excluded_libraries (library) VALUES ($1)`, name); err != nil {
-			return err
-		}
-	}
-	return tx.Commit(ctx)
 }
 
 // ListMemberRole returns the user's role from list_members, or "" when the list

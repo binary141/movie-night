@@ -34,7 +34,7 @@ func main() {
 		port = "3411"
 	}
 
-	tmpl := template.Must(template.New("").Funcs(template.FuncMap{"nav": newNav}).ParseFS(templateFS, "templates/*.html"))
+	tmpl := parseTemplates()
 
 	pool := mustConnect(dbURL)
 	defer pool.Close()
@@ -46,7 +46,14 @@ func main() {
 
 	plex := NewPlex(os.Getenv("PLEX_URL"), os.Getenv("PLEX_TOKEN"))
 	if plex == nil {
-		log.Print("PLEX_URL or PLEX_TOKEN not set — Plex library features are off")
+		log.Print("PLEX_URL or PLEX_TOKEN not set — Plex syncing is off")
+	}
+
+	store := &Store{pool: pool}
+	if plex != nil {
+		if err := store.EnsurePlexLibrary(context.Background()); err != nil {
+			log.Fatalf("unable to create the Plex library: %v", err)
+		}
 	}
 
 	registrationCode := os.Getenv("REGISTRATION_CODE")
@@ -54,7 +61,7 @@ func main() {
 		log.Print("REGISTRATION_CODE not set — anyone who can reach the app can create an account")
 	}
 
-	app := &App{store: &Store{pool: pool}, tmpl: tmpl, omdb: omdb, plex: plex, registrationCode: registrationCode}
+	app := &App{store: store, tmpl: tmpl, omdb: omdb, plex: plex, registrationCode: registrationCode}
 
 	static, err := fs.Sub(staticFS, "static")
 	if err != nil {
@@ -75,10 +82,17 @@ func main() {
 	mux.HandleFunc("POST /register", app.register)
 	mux.HandleFunc("POST /logout", app.logout)
 	mux.Handle("GET /{$}", app.requireUser(app.rootRedirect))
-	mux.Handle("GET /plex", app.requireUser(app.plexPage))
-	mux.Handle("GET /plex/gallery", app.requireUser(app.plexGallery))
-	mux.Handle("POST /plex/sync", app.requireUser(app.plexSync))
-	mux.Handle("POST /plex/libraries", app.requireUser(app.plexLibraries))
+	mux.Handle("GET /libraries", app.requireUser(app.librariesPage))
+	mux.Handle("POST /libraries", app.requireUser(app.createLibrary))
+	mux.Handle("GET /libraries/{id}", app.requireUser(app.libraryPage))
+	mux.Handle("POST /libraries/{id}/delete", app.requireUser(app.deleteLibrary))
+	mux.Handle("POST /libraries/{id}/sync", app.requireUser(app.syncLibrary))
+	mux.Handle("POST /libraries/{id}/sections", app.requireUser(app.setLibrarySections))
+	mux.Handle("GET /libraries/{id}/search", app.requireUser(app.librarySearch))
+	mux.Handle("POST /libraries/{id}/items", app.requireUser(app.addLibraryItem))
+	mux.Handle("POST /libraries/{id}/items/{itemID}/delete", app.requireUser(app.deleteLibraryItem))
+	mux.Handle("POST /libraries/{id}/csv", app.requireUser(app.importLibraryCSV))
+	mux.Handle("POST /libraries/{id}/copy", app.requireUser(app.copyLibraryItems))
 	mux.Handle("GET /plex/thumb/{ratingKey}", app.requireUser(app.plexThumb))
 	mux.Handle("GET /lists", app.requireUser(app.listsPage))
 	mux.Handle("POST /lists", app.requireUser(app.createList))
@@ -97,6 +111,12 @@ func main() {
 
 	log.Printf("movie-night listening on :%s", port)
 	log.Fatal(http.ListenAndServe(":"+port, mux))
+}
+
+// parseTemplates loads the embedded templates and the functions they use.
+func parseTemplates() *template.Template {
+	funcs := template.FuncMap{"nav": newNav, "addTitle": newAddTitle, "removeItem": newRemoveItem}
+	return template.Must(template.New("").Funcs(funcs).ParseFS(templateFS, "templates/*.html"))
 }
 
 // loadDotEnv reads KEY=VALUE lines from a .env file into the environment.

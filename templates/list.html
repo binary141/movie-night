@@ -28,46 +28,19 @@
     </div>
 
     {{if .CanEdit}}
-    <section class="card flush">
-      <div class="card-head">
-        <h2>Add to this list</h2>
-        <div class="seg" role="radiogroup" aria-label="Type">
-          <label><input type="radio" name="type" value="movie" checked
-                 hx-get="/lists/{{.List.ID}}/search" hx-trigger="change" hx-include="#list-title-input" hx-target="#list-search-results"><span>Movies</span></label>
-          <label><input type="radio" name="type" value="series"
-                 hx-get="/lists/{{.List.ID}}/search" hx-trigger="change" hx-include="#list-title-input" hx-target="#list-search-results"><span>TV shows</span></label>
-        </div>
-      </div>
-      <div class="card-body">
-        <input id="list-title-input" type="text" name="title" placeholder="Search by title…" maxlength="200" autocomplete="off" aria-label="Search by title"
-               hx-get="/lists/{{.List.ID}}/search" hx-trigger="input changed delay:400ms" hx-include="[name='type']:checked"
-               hx-target="#list-search-results" hx-sync="this:replace">
-        <div id="list-search-results"></div>
-
-        <details class="manual">
-          <summary>Can't find it? Add by title</summary>
-          <form class="form-row" method="post" action="/lists/{{.List.ID}}/items">
-            <label class="field" style="flex: 0 0 9rem"><span>Type</span>
-              <select name="type">
-                <option value="movie">Movie</option>
-                <option value="series">TV show</option>
-              </select></label>
-            <label class="field" style="flex: 2 1 12rem"><span>Title</span>
-              <input type="text" name="title" maxlength="200" required></label>
-            <label class="field" style="flex: 0 0 7rem; min-width: 6rem"><span>Year</span>
-              <input type="text" name="year" maxlength="20"></label>
-            <button type="submit" class="primary">Add</button>
-          </form>
-        </details>
-      </div>
-    </section>
+    {{template "add-title" (addTitle (printf "/lists/%d" .List.ID) "Add to this list" false)}}
     {{end}}
 
-    {{if .PlexEnabled}}
-    <div class="seg" role="navigation" aria-label="Filter titles" style="margin-top: 1.25rem">
-      <a href="/lists/{{.List.ID}}"{{if not .MissingOnly}} aria-current="page"{{end}}>All titles</a>
-      <a href="/lists/{{.List.ID}}?missing=1"{{if .MissingOnly}} aria-current="page"{{end}}>Not in Plex</a>
-    </div>
+    {{if .Libraries}}
+    <form method="get" action="/lists/{{.List.ID}}" style="margin-top: 1.25rem; max-width: 18rem">
+      <select name="missing" aria-label="Filter titles" onchange="this.form.requestSubmit()">
+        <option value="">All titles</option>
+        <option value="any"{{if eq .Missing "any"}} selected{{end}}>Not in any library</option>
+        {{range .Libraries}}
+        <option value="{{.ID}}"{{if eq (print .ID) $.Missing}} selected{{end}}>Not in {{.Name}}</option>
+        {{end}}
+      </select>
+    </form>
     {{end}}
 
     {{if .Items}}
@@ -87,7 +60,8 @@
                 <div class="item-heading">
                   <span class="item-title">{{.Title}}{{if .Year}} <span class="year">({{.Year}})</span>{{end}}</span>
                   {{if eq .MediaType "series"}}<span class="chip">TV show</span>{{end}}
-                  {{if $.PlexEnabled}}<span class="chip {{if .InPlex}}ok{{else}}warn{{end}}">{{if .InPlex}}In Plex{{else}}Not in Plex{{end}}</span>{{end}}
+                  {{range .InLibraries}}<span class="chip ok">In {{.}}</span>{{end}}
+                  {{if and $.Libraries (not .InLibraries)}}<span class="chip warn">Not in any library</span>{{end}}
                 </div>
                 <div class="item-actions">
                   <button type="button" class="sm" title="Add a comment on this title"
@@ -169,7 +143,7 @@
     </div>
     {{else}}
     <div class="empty">
-      {{if .MissingOnly}}<strong>Everything here is in Plex</strong><a href="/lists/{{.List.ID}}">Show all titles</a>
+      {{if .Missing}}<strong>Everything here is in {{if .MissingName}}{{.MissingName}}{{else}}a library{{end}}</strong><a href="/lists/{{.List.ID}}">Show all titles</a>
       {{else}}<strong>This list is empty</strong>{{if .CanEdit}}Add a movie or TV show above.{{else}}Nothing has been added yet.{{end}}{{end}}
     </div>
     {{end}}

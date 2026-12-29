@@ -26,6 +26,12 @@ you can still add titles as typed.
   results by scrolling, and add one. Its rating, runtime, genre, director and
   plot are copied from OMDb at that point. Searches and details are cached in
   Postgres, so repeats don't spend API credits.
+- **Libraries** — collections of what's available to watch, visible to every
+  signed-in user. Titles on a list show an *In …* badge for each library that
+  has them. The *Plex* library appears when `PLEX_URL` and `PLEX_TOKEN` are set
+  and is filled by syncing. Custom libraries (say, *iTunes*) are filled by
+  searching OMDb, uploading a CSV, or selecting titles in another library and copying them over.
+  Anyone can edit a custom library; only its creator can delete it.
 - **Comments** — anyone who can see a list can comment on its movies. Authors
   can edit or delete their own comments.
 
