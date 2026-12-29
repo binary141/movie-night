@@ -74,6 +74,8 @@ ALTER TABLE list_items ADD COLUMN IF NOT EXISTS imdb_rating TEXT NOT NULL DEFAUL
 
 -- media_type is 'movie' or 'series' (OMDb's names).
 ALTER TABLE list_items ADD COLUMN IF NOT EXISTS media_type TEXT NOT NULL DEFAULT 'movie';
+-- NULL for titles added before this was recorded, or whose adder was deleted.
+ALTER TABLE list_items ADD COLUMN IF NOT EXISTS added_by INT REFERENCES users(id) ON DELETE SET NULL;
 ALTER TABLE list_items DROP CONSTRAINT IF EXISTS list_items_list_id_title_year_key;
 CREATE UNIQUE INDEX IF NOT EXISTS list_items_list_title_year_type ON list_items (list_id, title, year, media_type);
 
@@ -213,6 +215,7 @@ type ListItem struct {
 	Plot       string
 	ImdbRating string
 	CreatedAt  time.Time // when it was added to the list
+	AddedBy    string    // username of who added it, empty if unknown
 	Comments   []ListComment
 	Reactions  reactionsData
 	// InLibraries names the libraries holding this title, set by the list page.
@@ -429,7 +432,8 @@ func (s *Store) DeleteList(ctx context.Context, listID int) error {
 // constants. Titles with no year go last when sorting by year.
 func (s *Store) ListListItems(ctx context.Context, listID int, order string) ([]ListItem, error) {
 	rows, err := s.pool.Query(ctx,
-		`SELECT id, title, year, poster, media_type, imdb_id, rated, runtime, genre, director, plot, imdb_rating, created_at
+		`SELECT id, title, year, poster, media_type, imdb_id, rated, runtime, genre, director, plot, imdb_rating, created_at,
+		        COALESCE((SELECT username FROM users WHERE users.id = list_items.added_by), '')
 		 FROM list_items
 		 WHERE list_id = $1
 		 ORDER BY
@@ -447,7 +451,7 @@ func (s *Store) ListListItems(ctx context.Context, listID int, order string) ([]
 	for rows.Next() {
 		var m ListItem
 		if err := rows.Scan(&m.ID, &m.Title, &m.Year, &m.Poster, &m.MediaType, &m.ImdbID, &m.Rated, &m.Runtime,
-			&m.Genre, &m.Director, &m.Plot, &m.ImdbRating, &m.CreatedAt); err != nil {
+			&m.Genre, &m.Director, &m.Plot, &m.ImdbRating, &m.CreatedAt, &m.AddedBy); err != nil {
 			return nil, err
 		}
 		items = append(items, m)
@@ -456,14 +460,14 @@ func (s *Store) ListListItems(ctx context.Context, listID int, order string) ([]
 }
 
 // AddListItem adds a movie to the list; adding one that is already there is a
-// no-op.
-func (s *Store) AddListItem(ctx context.Context, listID int, title, year, poster, mediaType string, details TitleSearchResult) error {
+// no-op, so the first person to add it stays credited.
+func (s *Store) AddListItem(ctx context.Context, listID, userID int, title, year, poster, mediaType string, details TitleSearchResult) error {
 	_, err := s.pool.Exec(ctx,
-		`INSERT INTO list_items (list_id, title, year, poster, media_type, imdb_id, rated, runtime, genre, director, plot, imdb_rating)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+		`INSERT INTO list_items (list_id, title, year, poster, media_type, imdb_id, rated, runtime, genre, director, plot, imdb_rating, added_by)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 		 ON CONFLICT (list_id, title, year, media_type) DO NOTHING`,
 		listID, title, year, poster, mediaType,
-		details.ImdbID, details.Rated, details.Runtime, details.Genre, details.Director, details.Plot, details.ImdbRating)
+		details.ImdbID, details.Rated, details.Runtime, details.Genre, details.Director, details.Plot, details.ImdbRating, userID)
 	return err
 }
 

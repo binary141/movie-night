@@ -737,7 +737,7 @@ func (a *App) addListItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	details := a.lookupTitleDetails(r.Context(), form.MediaType, form.ImdbID, form.Title)
-	if err := a.store.AddListItem(r.Context(), list.ID, form.Title, form.Year, form.Poster, form.MediaType, details); err != nil {
+	if err := a.store.AddListItem(r.Context(), list.ID, currentUser(r).ID, form.Title, form.Year, form.Poster, form.MediaType, details); err != nil {
 		a.serverError(w, err)
 		return
 	}

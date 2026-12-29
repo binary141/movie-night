@@ -101,7 +101,7 @@
               {{if .Genre}}<div class="detail">{{.Genre}}</div>{{end}}
               {{if .Director}}<div class="detail">Directed by {{.Director}}</div>{{end}}
               {{if .Plot}}<p class="clamp list-plot">{{.Plot}}</p>{{end}}
-              <div class="detail">Added {{.CreatedAt.Format "Jan 2, 2006"}}</div>
+              <div class="detail">Added {{if .AddedBy}}by {{.AddedBy}} on {{end}}{{.CreatedAt.Format "Jan 2, 2006"}}</div>
               {{template "reactions" .Reactions}}
               {{if .ImdbID}}<a class="imdb-link" href="https://www.imdb.com/title/{{.ImdbID}}/" target="_blank" rel="noopener">View on IMDb ↗</a>{{end}}
             </div>
