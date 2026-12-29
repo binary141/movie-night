@@ -231,6 +231,7 @@ const titleSortKey = `regexp_replace(lower(title), '^(the|a|an)[[:space:]]+', ''
 const (
 	sortAdded      = ""
 	sortName       = "name"
+	sortNameDesc   = "name-desc"
 	sortYearOldest = "year"
 	sortYearNewest = "year-desc"
 )
@@ -423,8 +424,9 @@ func (s *Store) ListListItems(ctx context.Context, listID int, order string) ([]
 		 ORDER BY
 		   CASE WHEN $2::text = $3::text THEN NULLIF(year, '') END ASC NULLS LAST,
 		   CASE WHEN $2::text = $4::text THEN NULLIF(year, '') END DESC NULLS LAST,
+		   CASE WHEN $2::text = $5::text THEN `+titleSortKey+` END DESC,
 		   CASE WHEN $2::text <> '' THEN `+titleSortKey+` END,
-		   created_at, id`, listID, order, sortYearOldest, sortYearNewest)
+		   created_at, id`, listID, order, sortYearOldest, sortYearNewest, sortNameDesc)
 	if err != nil {
 		return nil, err
 	}

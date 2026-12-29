@@ -424,7 +424,7 @@ func (a *App) listPage(w http.ResponseWriter, r *http.Request) {
 	}
 	order := r.URL.Query().Get("sort")
 	switch order {
-	case sortAdded, sortName, sortYearOldest, sortYearNewest:
+	case sortAdded, sortName, sortNameDesc, sortYearOldest, sortYearNewest:
 	default:
 		http.Error(w, "unknown sort order", http.StatusBadRequest)
 		return

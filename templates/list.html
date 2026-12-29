@@ -51,7 +51,8 @@
       {{end}}
       <select name="sort" aria-label="Sort titles" onchange="this.form.requestSubmit()">
         <option value="">Sort: date added</option>
-        <option value="name"{{if eq .Sort "name"}} selected{{end}}>Sort: name</option>
+        <option value="name"{{if eq .Sort "name"}} selected{{end}}>Sort: name, A to Z</option>
+        <option value="name-desc"{{if eq .Sort "name-desc"}} selected{{end}}>Sort: name, Z to A</option>
         <option value="year"{{if eq .Sort "year"}} selected{{end}}>Sort: year, oldest first</option>
         <option value="year-desc"{{if eq .Sort "year-desc"}} selected{{end}}>Sort: year, newest first</option>
       </select>
