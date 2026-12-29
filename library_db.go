@@ -235,7 +235,7 @@ func (s *Store) DeleteLibraryItem(ctx context.Context, libraryID, itemID int) er
 }
 
 // LibraryItems returns a library's titles that contain query (all of them when
-// query is empty), ordered by title, leaving out excluded sections. An empty
+// query is empty), ordered by title without any leading article, leaving out excluded sections. An empty
 // mediaType means both movies and shows. It fetches one extra row so the caller can tell when the list was cut short.
 func (s *Store) LibraryItems(ctx context.Context, libraryID int, query, mediaType string) ([]LibraryItem, error) {
 	pattern := "%" + likeEscaper.Replace(query) + "%"
@@ -247,7 +247,8 @@ func (s *Store) LibraryItems(ctx context.Context, libraryID int, query, mediaTyp
 		   AND s.title ILIKE $2
 		   AND s.media_type = COALESCE(NULLIF($3::text, ''), s.media_type)
 		   AND s.section NOT IN (SELECT section FROM library_excluded_sections WHERE library_id = $1)
-		 ORDER BY lower(s.title), s.year, s.id
+		 -- "The Matrix" sorts under M.
+		 ORDER BY regexp_replace(lower(s.title), '^(the|a|an)[[:space:]]+', ''), lower(s.title), s.year, s.id
 		 LIMIT $4`, libraryID, pattern, mediaType, maxLibraryResults+1)
 	if err != nil {
 		return nil, err
