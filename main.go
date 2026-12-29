@@ -102,6 +102,7 @@ func main() {
 	mux.Handle("GET /lists/{id}/member-candidates", app.requireUser(app.listMemberCandidates))
 	mux.Handle("POST /lists/{id}/members", app.requireUser(app.setListMember))
 	mux.Handle("POST /lists/{id}/members/{userID}/delete", app.requireUser(app.removeListMember))
+	mux.Handle("POST /lists/{id}/items/{itemID}/reactions", app.requireUser(app.toggleReaction))
 	mux.Handle("POST /lists/{id}/copy", app.requireUser(app.copyList))
 	mux.Handle("GET /lists/{id}/search", app.requireUser(app.listSearch))
 	mux.Handle("POST /lists/{id}/items", app.requireUser(app.addListItem))

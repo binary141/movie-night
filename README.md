@@ -32,6 +32,8 @@ you can still add titles as typed.
   and is filled by syncing. Custom libraries (say, *iTunes*) are filled by
   searching OMDb, uploading a CSV, or selecting titles in another library and copying them over.
   Anyone can edit a custom library; only its creator can delete it.
+- **Reactions** — anyone who can see a list can give its titles a thumbs up
+  or a heart. Hover over one to see who did.
 - **Comments** — anyone who can see a list can comment on its movies. Authors
   can edit or delete their own comments.
 

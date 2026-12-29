@@ -102,6 +102,7 @@
               {{if .Director}}<div class="detail">Directed by {{.Director}}</div>{{end}}
               {{if .Plot}}<p class="clamp list-plot">{{.Plot}}</p>{{end}}
               <div class="detail">Added {{.CreatedAt.Format "Jan 2, 2006"}}</div>
+              {{template "reactions" .Reactions}}
               {{if .ImdbID}}<a class="imdb-link" href="https://www.imdb.com/title/{{.ImdbID}}/" target="_blank" rel="noopener">View on IMDb ↗</a>{{end}}
             </div>
           </div>
@@ -254,6 +255,13 @@
   <script>document.getElementById('list-settings').showModal();</script>
   {{end}}
   <script>
+    // Close an open reaction picker when clicking anywhere else.
+    document.addEventListener("click", function (e) {
+      document.querySelectorAll(".react-picker[open]").forEach(function (picker) {
+        if (!picker.contains(e.target)) picker.open = false;
+      });
+    });
+
     // Commenting and removing reload the page, so come back to the same spot.
     (function () {
       var key = "scroll:" + location.pathname;

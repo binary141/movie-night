@@ -271,6 +271,23 @@
   .list-view { margin-top: 1.25rem; }
   .list-view select { width: auto; max-width: 16rem; }
 
+  .reactions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; margin-top: 0.6rem; }
+  button.reaction[aria-pressed="true"], .react-options button[aria-pressed="true"] {
+    background: var(--accent-soft); border-color: var(--accent);
+  }
+  .react-picker { position: relative; }
+  .react-picker summary {
+    list-style: none; cursor: pointer; padding: 0.15rem 0.6rem; border-radius: 999px;
+    border: 1px dashed var(--line-strong); color: var(--base500); font-size: 0.82rem;
+  }
+  .react-picker summary::-webkit-details-marker { display: none; }
+  .react-picker summary:hover { color: var(--base900); border-color: var(--base400); }
+  .react-options {
+    position: absolute; left: 0; bottom: calc(100% + 0.3rem); z-index: 6; display: flex; gap: 0.2rem; padding: 0.25rem;
+    background: var(--surface); border: 1px solid var(--line-strong); border-radius: 0.6rem; box-shadow: var(--shadow);
+  }
+  .react-options button.text { font-size: 1.1rem; }
+
   /* ---- Library gallery ----------------------------------- */
   .gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(9.5rem, 1fr)); gap: 1.5rem 1rem; list-style: none; padding: 0; margin: 0; }
   .g-item { min-width: 0; }

@@ -511,6 +511,14 @@ func (a *App) listPage(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	reactions, err := a.store.ListReactions(r.Context(), list.ID)
+	if err != nil {
+		a.serverError(w, err)
+		return
+	}
+	for i := range items {
+		items[i].Reactions = newReactionsData(list.ID, items[i].ID, user.ID, reactions)
+	}
 	data.Items = items
 	a.render(w, "list.html", data)
 }

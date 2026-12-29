@@ -166,6 +166,14 @@ BEGIN
 	DROP TABLE IF EXISTS plex_excluded_libraries;
 END $$;
 
+CREATE TABLE IF NOT EXISTS list_item_reactions (
+	list_item_id INT NOT NULL REFERENCES list_items(id) ON DELETE CASCADE,
+	user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	reaction TEXT NOT NULL,
+	created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+	PRIMARY KEY (list_item_id, user_id, reaction)
+);
+
 CREATE TABLE IF NOT EXISTS list_comments (
 	id SERIAL PRIMARY KEY,
 	list_item_id INT NOT NULL REFERENCES list_items(id) ON DELETE CASCADE,
@@ -206,6 +214,7 @@ type ListItem struct {
 	ImdbRating string
 	CreatedAt  time.Time // when it was added to the list
 	Comments   []ListComment
+	Reactions  reactionsData
 	// InLibraries names the libraries holding this title, set by the list page.
 	InLibraries []string
 }

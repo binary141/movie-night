@@ -1,0 +1,25 @@
+{{/* One title's reactions: those given so far, then a picker to add one. */}}
+{{define "reactions"}}
+<div class="reactions" id="reactions-{{.ItemID}}">
+  {{range .Buttons}}
+  {{if .Count}}
+  <button type="button" class="sm reaction" aria-pressed="{{.Mine}}"
+          title="{{.Label}}: {{.Users}}" aria-label="{{.Label}}, {{.Count}}: {{.Users}}"
+          hx-post="/lists/{{$.ListID}}/items/{{$.ItemID}}/reactions" hx-vals='{"reaction": "{{.Key}}"}'
+          hx-target="#reactions-{{$.ItemID}}" hx-swap="outerHTML" hx-sync="closest .reactions:drop">
+    <span aria-hidden="true">{{.Emoji}}</span> {{.Count}}
+  </button>
+  {{end}}
+  {{end}}
+  <details class="react-picker">
+    <summary title="Add a reaction" aria-label="Add a reaction">☺+</summary>
+    <div class="react-options">
+      {{range .Buttons}}
+      <button type="button" class="text" title="{{.Label}}" aria-label="{{.Label}}" aria-pressed="{{.Mine}}"
+              hx-post="/lists/{{$.ListID}}/items/{{$.ItemID}}/reactions" hx-vals='{"reaction": "{{.Key}}"}'
+              hx-target="#reactions-{{$.ItemID}}" hx-swap="outerHTML" hx-sync="closest .reactions:drop">{{.Emoji}}</button>
+      {{end}}
+    </div>
+  </details>
+</div>
+{{end}}
