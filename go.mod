@@ -1,6 +1,6 @@
 module movie-night
 
-go 1.25.1
+go 1.27.5
 
 require (
 	github.com/jackc/pgx/v5 v5.10.0
