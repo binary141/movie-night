@@ -204,6 +204,7 @@ type ListItem struct {
 	Director   string
 	Plot       string
 	ImdbRating string
+	CreatedAt  time.Time // when it was added to the list
 	Comments   []ListComment
 	// InLibraries names the libraries holding this title, set by the list page.
 	InLibraries []string
@@ -221,6 +222,18 @@ type ListComment struct {
 
 // likeEscaper escapes user text for use inside a LIKE or ILIKE pattern.
 var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+
+// titleSortKey is the SQL that alphabetizes a "title" column, ignoring a
+// leading article so "The Matrix" sorts under M.
+const titleSortKey = `regexp_replace(lower(title), '^(the|a|an)[[:space:]]+', '')`
+
+// Orders a list's titles can be shown in. The default is the order added.
+const (
+	sortAdded      = ""
+	sortName       = "name"
+	sortYearOldest = "year"
+	sortYearNewest = "year-desc"
+)
 
 // Roles a user can hold on a list, lowest to highest. The first two are stored
 // in list_members; roleOwner comes from lists.owner_id.
@@ -400,12 +413,18 @@ func (s *Store) DeleteList(ctx context.Context, listID int) error {
 	return err
 }
 
-func (s *Store) ListListItems(ctx context.Context, listID int) ([]ListItem, error) {
+// ListListItems returns the list's titles in the given order, one of the sort
+// constants. Titles with no year go last when sorting by year.
+func (s *Store) ListListItems(ctx context.Context, listID int, order string) ([]ListItem, error) {
 	rows, err := s.pool.Query(ctx,
-		`SELECT id, title, year, poster, media_type, imdb_id, rated, runtime, genre, director, plot, imdb_rating
+		`SELECT id, title, year, poster, media_type, imdb_id, rated, runtime, genre, director, plot, imdb_rating, created_at
 		 FROM list_items
 		 WHERE list_id = $1
-		 ORDER BY created_at, id`, listID)
+		 ORDER BY
+		   CASE WHEN $2::text = $3::text THEN NULLIF(year, '') END ASC NULLS LAST,
+		   CASE WHEN $2::text = $4::text THEN NULLIF(year, '') END DESC NULLS LAST,
+		   CASE WHEN $2::text <> '' THEN `+titleSortKey+` END,
+		   created_at, id`, listID, order, sortYearOldest, sortYearNewest)
 	if err != nil {
 		return nil, err
 	}
@@ -415,7 +434,7 @@ func (s *Store) ListListItems(ctx context.Context, listID int) ([]ListItem, erro
 	for rows.Next() {
 		var m ListItem
 		if err := rows.Scan(&m.ID, &m.Title, &m.Year, &m.Poster, &m.MediaType, &m.ImdbID, &m.Rated, &m.Runtime,
-			&m.Genre, &m.Director, &m.Plot, &m.ImdbRating); err != nil {
+			&m.Genre, &m.Director, &m.Plot, &m.ImdbRating, &m.CreatedAt); err != nil {
 			return nil, err
 		}
 		items = append(items, m)

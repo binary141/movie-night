@@ -38,14 +38,22 @@
     {{template "add-title" (addTitle (printf "/lists/%d" .List.ID) "Add to this list" false)}}
     {{end}}
 
-    {{if .Libraries}}
-    <form method="get" action="/lists/{{.List.ID}}" style="margin-top: 1.25rem; max-width: 18rem">
+    {{if or .Items .Missing}}
+    <form class="toolbar list-view" method="get" action="/lists/{{.List.ID}}">
+      {{if .Libraries}}
       <select name="missing" aria-label="Filter titles" onchange="this.form.requestSubmit()">
         <option value="">All titles</option>
         <option value="any"{{if eq .Missing "any"}} selected{{end}}>Not in any library</option>
         {{range .Libraries}}
         <option value="{{.ID}}"{{if eq (print .ID) $.Missing}} selected{{end}}>Not in {{.Name}}</option>
         {{end}}
+      </select>
+      {{end}}
+      <select name="sort" aria-label="Sort titles" onchange="this.form.requestSubmit()">
+        <option value="">Sort: date added</option>
+        <option value="name"{{if eq .Sort "name"}} selected{{end}}>Sort: name</option>
+        <option value="year"{{if eq .Sort "year"}} selected{{end}}>Sort: year, oldest first</option>
+        <option value="year-desc"{{if eq .Sort "year-desc"}} selected{{end}}>Sort: year, newest first</option>
       </select>
     </form>
     {{end}}
@@ -91,6 +99,7 @@
               {{if .Genre}}<div class="detail">{{.Genre}}</div>{{end}}
               {{if .Director}}<div class="detail">Directed by {{.Director}}</div>{{end}}
               {{if .Plot}}<p class="clamp list-plot">{{.Plot}}</p>{{end}}
+              <div class="detail">Added {{.CreatedAt.Format "Jan 2, 2006"}}</div>
               {{if .ImdbID}}<a class="imdb-link" href="https://www.imdb.com/title/{{.ImdbID}}/" target="_blank" rel="noopener">View on IMDb ↗</a>{{end}}
             </div>
           </div>

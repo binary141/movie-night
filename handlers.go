@@ -332,6 +332,7 @@ type listData struct {
 	// no library, and a library id the titles not in that library.
 	Missing     string
 	MissingName string // name of the library being filtered on
+	Sort        string // one of the sort constants
 	CopyTargets []Library
 	Notice      string // result of the last copy to a library
 }
@@ -421,7 +422,14 @@ func (a *App) listPage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	items, err := a.store.ListListItems(r.Context(), list.ID)
+	order := r.URL.Query().Get("sort")
+	switch order {
+	case sortAdded, sortName, sortYearOldest, sortYearNewest:
+	default:
+		http.Error(w, "unknown sort order", http.StatusBadRequest)
+		return
+	}
+	items, err := a.store.ListListItems(r.Context(), list.ID, order)
 	if err != nil {
 		a.serverError(w, err)
 		return
@@ -444,7 +452,7 @@ func (a *App) listPage(w http.ResponseWriter, r *http.Request) {
 		a.serverError(w, err)
 		return
 	}
-	data := listData{Libraries: libraries}
+	data := listData{Libraries: libraries, Sort: order}
 	if len(libraries) > 0 {
 		inLibraries, err := a.store.ListItemLibraries(r.Context(), list.ID)
 		if err != nil {

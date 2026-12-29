@@ -247,8 +247,7 @@ func (s *Store) LibraryItems(ctx context.Context, libraryID int, query, mediaTyp
 		   AND s.title ILIKE $2
 		   AND s.media_type = COALESCE(NULLIF($3::text, ''), s.media_type)
 		   AND s.section NOT IN (SELECT section FROM library_excluded_sections WHERE library_id = $1)
-		 -- "The Matrix" sorts under M.
-		 ORDER BY regexp_replace(lower(s.title), '^(the|a|an)[[:space:]]+', ''), lower(s.title), s.year, s.id
+		 ORDER BY `+titleSortKey+`, lower(s.title), s.year, s.id
 		 LIMIT $4`, libraryID, pattern, mediaType, maxLibraryResults+1)
 	if err != nil {
 		return nil, err
