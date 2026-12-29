@@ -20,12 +20,19 @@
           {{if not .IsOwner}}<span class="chip accent">{{if .CanEdit}}You can edit{{else}}View only{{end}}</span>{{end}}
         </p>
       </div>
-      {{if .IsOwner}}
+      {{if .CanEdit}}
       <div class="page-actions">
+        {{if or .Items .Missing}}
+        <button type="button" onclick="document.getElementById('copy-list').showModal()">Copy to library…</button>
+        {{end}}
+        {{if .IsOwner}}
         <button type="button" onclick="document.getElementById('list-settings').showModal()">⚙ List settings</button>
+        {{end}}
       </div>
       {{end}}
     </div>
+
+    {{if .Notice}}<p class="muted" role="status">{{.Notice}}</p>{{end}}
 
     {{if .CanEdit}}
     {{template "add-title" (addTitle (printf "/lists/%d" .List.ID) "Add to this list" false)}}
@@ -146,6 +153,29 @@
       {{if .Missing}}<strong>Everything here is in {{if .MissingName}}{{.MissingName}}{{else}}a library{{end}}</strong><a href="/lists/{{.List.ID}}">Show all titles</a>
       {{else}}<strong>This list is empty</strong>{{if .CanEdit}}Add a movie or TV show above.{{else}}Nothing has been added yet.{{end}}{{end}}
     </div>
+    {{end}}
+
+    {{if and .CanEdit (or .Items .Missing)}}
+    <dialog id="copy-list" class="modal" onclick="if (event.target === this) this.close()">
+      <div class="modal-body">
+        <h3>Copy this list to a library</h3>
+        {{if .CopyTargets}}
+        <p class="muted">Every title on the list is added, even if a filter is hiding it. Everyone signed in can see libraries.</p>
+        <form method="post" action="/lists/{{.List.ID}}/copy">
+          {{template "library-choices" .CopyTargets}}
+          <div class="modal-actions">
+            <button type="button" onclick="this.closest('dialog').close()">Cancel</button>
+            <button type="submit" class="primary">Copy</button>
+          </div>
+        </form>
+        {{else}}
+        <p class="muted">You need a custom library first. <a href="/libraries">Create one</a>, then come back.</p>
+        <div class="modal-actions">
+          <button type="button" onclick="this.closest('dialog').close()">Close</button>
+        </div>
+        {{end}}
+      </div>
+    </dialog>
     {{end}}
 
     {{if .IsOwner}}

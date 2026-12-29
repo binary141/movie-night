@@ -332,6 +332,8 @@ type listData struct {
 	// no library, and a library id the titles not in that library.
 	Missing     string
 	MissingName string // name of the library being filtered on
+	CopyTargets []Library
+	Notice      string // result of the last copy to a library
 }
 
 func (a *App) listsPage(w http.ResponseWriter, r *http.Request) {
@@ -460,6 +462,9 @@ func (a *App) listPage(w http.ResponseWriter, r *http.Request) {
 		}
 		items = filterByLibrary(items, inLibraries, data.Missing, data.MissingName)
 	}
+
+	data.CopyTargets = copyTargets(libraries, 0) // a list isn't a library, so none is left out
+	data.Notice = copiedNotice(r, data.CopyTargets)
 
 	user := currentUser(r)
 	data.UserID = user.ID

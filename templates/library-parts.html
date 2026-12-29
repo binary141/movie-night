@@ -79,3 +79,14 @@
 </div>
 {{end}}
 {{end}}
+
+{{/* Radio buttons for picking a destination library, named "to". */}}
+{{define "library-choices"}}
+<div class="section-checks">
+  {{range .}}
+  <label class="section-check">
+    <input type="radio" name="to" value="{{.ID}}" required{{if eq (len $) 1}} checked{{end}}> {{.Name}}
+  </label>
+  {{end}}
+</div>
+{{end}}

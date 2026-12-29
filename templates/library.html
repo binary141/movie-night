@@ -30,13 +30,7 @@
         <p class="muted" id="copy-summary"></p>
         {{/* The poster checkboxes join this form by id, so they needn't be inside it. */}}
         <form id="copy-form" method="post" action="/libraries/{{.Library.ID}}/copy">
-          <div class="section-checks">
-            {{range .CopyTargets}}
-            <label class="section-check">
-              <input type="radio" name="to" value="{{.ID}}" required{{if eq (len $.CopyTargets) 1}} checked{{end}}> {{.Name}}
-            </label>
-            {{end}}
-          </div>
+          {{template "library-choices" .CopyTargets}}
           <div class="modal-actions">
             <button type="button" onclick="this.closest('dialog').close()">Cancel</button>
             <button type="submit" class="primary">Copy</button>

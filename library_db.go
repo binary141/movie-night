@@ -206,6 +206,28 @@ func (s *Store) CopyLibraryItems(ctx context.Context, fromID, toID int, itemIDs 
 	return int(tag.RowsAffected()), nil
 }
 
+// CopyListToLibrary adds every title on a list to a custom library. It returns
+// how many were added and how many were skipped as already there.
+func (s *Store) CopyListToLibrary(ctx context.Context, listID, libraryID int) (int, int, error) {
+	var copied, skipped int
+	err := s.pool.QueryRow(ctx,
+		`WITH added AS (
+		   INSERT INTO library_items (library_id, media_type, title, year, imdb_id, content_rating, rating, runtime, genres, director, summary, poster)
+		   SELECT DISTINCT ON (i.media_type, COALESCE(NULLIF(i.imdb_id, ''), lower(i.title) || '|' || i.year))
+		          $2::int, i.media_type, i.title, i.year, i.imdb_id, i.rated, i.imdb_rating, i.runtime, i.genre, i.director, i.plot, i.poster
+		   FROM list_items i
+		   WHERE i.list_id = $1
+		     AND NOT EXISTS (
+		       SELECT 1 FROM library_items d WHERE d.library_id = $2 AND i.imdb_id <> '' AND d.imdb_id = i.imdb_id)
+		   ORDER BY i.media_type, COALESCE(NULLIF(i.imdb_id, ''), lower(i.title) || '|' || i.year), i.id
+		   ON CONFLICT DO NOTHING
+		   RETURNING 1
+		 )
+		 SELECT (SELECT count(*) FROM added), (SELECT count(*) FROM list_items WHERE list_id = $1) - (SELECT count(*) FROM added)`,
+		listID, libraryID).Scan(&copied, &skipped)
+	return copied, skipped, err
+}
+
 func (s *Store) DeleteLibraryItem(ctx context.Context, libraryID, itemID int) error {
 	_, err := s.pool.Exec(ctx,
 		`DELETE FROM library_items WHERE id = $1 AND library_id = $2`, itemID, libraryID)

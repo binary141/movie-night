@@ -513,6 +513,49 @@ func copiedNotice(r *http.Request, targets []Library) string {
 	return ""
 }
 
+// loadCopyTarget loads the library titles are being copied into, which must be
+// a custom one.
+func (a *App) loadCopyTarget(w http.ResponseWriter, r *http.Request, id int) (Library, bool) {
+	target, err := a.store.GetLibrary(r.Context(), id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		http.NotFound(w, r)
+		return Library{}, false
+	}
+	if err != nil {
+		a.serverError(w, err)
+		return Library{}, false
+	}
+	if !target.Custom() {
+		http.Error(w, "titles can't be copied into a synced library", http.StatusUnprocessableEntity)
+		return Library{}, false
+	}
+	return target, true
+}
+
+// copyList copies every title on a list into a custom library. It takes an
+// editor, since libraries are visible to everyone and the list may not be.
+func (a *App) copyList(w http.ResponseWriter, r *http.Request) {
+	list, ok := a.loadList(w, r, roleEditor)
+	if !ok {
+		return
+	}
+	toID, err := strconv.ParseInt(r.PostFormValue("to"), 10, 32)
+	if err != nil {
+		http.Error(w, "bad destination library", http.StatusBadRequest)
+		return
+	}
+	target, ok := a.loadCopyTarget(w, r, int(toID))
+	if !ok {
+		return
+	}
+	copied, skipped, err := a.store.CopyListToLibrary(r.Context(), list.ID, target.ID)
+	if err != nil {
+		a.serverError(w, err)
+		return
+	}
+	http.Redirect(w, r, fmt.Sprintf("/lists/%d?to=%d&copied=%d&skipped=%d", list.ID, target.ID, copied, skipped), http.StatusSeeOther)
+}
+
 // copyLibraryItems copies the ticked titles of this library into a custom one.
 func (a *App) copyLibraryItems(w http.ResponseWriter, r *http.Request) {
 	library, ok := a.loadLibrary(w, r)
@@ -543,17 +586,8 @@ func (a *App) copyLibraryItems(w http.ResponseWriter, r *http.Request) {
 		}
 		itemIDs = append(itemIDs, int(id))
 	}
-	target, err := a.store.GetLibrary(r.Context(), int(toID))
-	if errors.Is(err, pgx.ErrNoRows) {
-		http.NotFound(w, r)
-		return
-	}
-	if err != nil {
-		a.serverError(w, err)
-		return
-	}
-	if !target.Custom() {
-		http.Error(w, "titles can't be copied into a synced library", http.StatusUnprocessableEntity)
+	target, ok := a.loadCopyTarget(w, r, int(toID))
+	if !ok {
 		return
 	}
 	copied, err := a.store.CopyLibraryItems(r.Context(), library.ID, target.ID, itemIDs)
