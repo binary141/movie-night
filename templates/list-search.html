@@ -30,7 +30,7 @@
 {{if .HasMore}}
 <div class="more-results"
      hx-get="/lists/{{.ListID}}/search" hx-include="#list-title-input, [name='type']:checked"
-     hx-vals='{"pages": {{.NextPages}}}' hx-trigger="revealed" hx-target="#list-search-results" hx-swap="innerHTML">
+     hx-vals='{"pages": {{.NextPages}}}' hx-trigger="intersect once" hx-target="#list-search-results" hx-swap="innerHTML">
   Loading more…
 </div>
 {{end}}

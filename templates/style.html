@@ -360,6 +360,8 @@
     background: var(--surface); box-shadow: var(--shadow);
   }
 
+  /* Scrolls on its own so long results don't bury the list underneath. */
+  #list-search-results { max-height: 60vh; overflow-y: auto; }
   .search-results { list-style: none; margin: 1rem 0 0; padding: 0; border: 1px solid var(--line); border-radius: 0.75rem; overflow: hidden; }
   .search-results li {
     display: flex; justify-content: space-between; align-items: center; gap: 1rem;
