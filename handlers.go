@@ -11,6 +11,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -333,6 +334,7 @@ type listData struct {
 	Missing     string
 	MissingName string // name of the library being filtered on
 	Sort        string // one of the sort constants
+	ViewQuery   string // sort and filter, for forms that come back to this view
 	CopyTargets []Library
 	Notice      string // result of the last copy to a library
 }
@@ -416,6 +418,25 @@ func (a *App) loadList(w http.ResponseWriter, r *http.Request, need string) (Lis
 	return list, true
 }
 
+// viewQuery returns the query string holding a list page's sort and filter,
+// including the "?", or "" for the default view. Only known values are kept,
+// so it's safe to put in a redirect.
+func viewQuery(query url.Values) string {
+	view := url.Values{}
+	switch order := query.Get("sort"); order {
+	case sortName, sortNameDesc, sortYearOldest, sortYearNewest:
+		view.Set("sort", order)
+	}
+	missing := query.Get("missing")
+	if _, err := strconv.Atoi(missing); err == nil || missing == missingAny {
+		view.Set("missing", missing)
+	}
+	if len(view) == 0 {
+		return ""
+	}
+	return "?" + view.Encode()
+}
+
 // listPage shows a list to anyone who may view it, with each item's comments.
 func (a *App) listPage(w http.ResponseWriter, r *http.Request) {
 	list, ok := a.loadList(w, r, roleViewer)
@@ -472,6 +493,7 @@ func (a *App) listPage(w http.ResponseWriter, r *http.Request) {
 		items = filterByLibrary(items, inLibraries, data.Missing, data.MissingName)
 	}
 
+	data.ViewQuery = viewQuery(r.URL.Query())
 	data.CopyTargets = copyTargets(libraries, 0) // a list isn't a library, so none is left out
 	data.Notice = copiedNotice(r, data.CopyTargets)
 
@@ -517,7 +539,7 @@ func (a *App) addListComment(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	http.Redirect(w, r, fmt.Sprintf("/lists/%d", list.ID), http.StatusSeeOther)
+	http.Redirect(w, r, fmt.Sprintf("/lists/%d", list.ID)+viewQuery(r.URL.Query()), http.StatusSeeOther)
 }
 
 // updateListComment lets a comment's author change its text.
@@ -546,7 +568,7 @@ func (a *App) updateListComment(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	http.Redirect(w, r, fmt.Sprintf("/lists/%d", listID), http.StatusSeeOther)
+	http.Redirect(w, r, fmt.Sprintf("/lists/%d", listID)+viewQuery(r.URL.Query()), http.StatusSeeOther)
 }
 
 // deleteListComment lets a comment's author remove it. Owners of the list
@@ -571,7 +593,7 @@ func (a *App) deleteListComment(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	http.Redirect(w, r, fmt.Sprintf("/lists/%d", listID), http.StatusSeeOther)
+	http.Redirect(w, r, fmt.Sprintf("/lists/%d", listID)+viewQuery(r.URL.Query()), http.StatusSeeOther)
 }
 
 func (a *App) updateList(w http.ResponseWriter, r *http.Request) {
@@ -728,7 +750,7 @@ func (a *App) deleteListItem(w http.ResponseWriter, r *http.Request) {
 		a.serverError(w, err)
 		return
 	}
-	http.Redirect(w, r, fmt.Sprintf("/lists/%d", list.ID), http.StatusSeeOther)
+	http.Redirect(w, r, fmt.Sprintf("/lists/%d", list.ID)+viewQuery(r.URL.Query()), http.StatusSeeOther)
 }
 
 // memberErrors maps the member_error codes the sharing handlers redirect with

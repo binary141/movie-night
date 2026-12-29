@@ -84,7 +84,7 @@
                   <button type="button" class="sm" title="Add a comment on this title"
                           onclick="document.getElementById('comment-modal-{{$itemID}}').showModal()">+ Comment</button>
                   {{if $.CanEdit}}
-                  <form method="post" action="/lists/{{$.List.ID}}/items/{{$itemID}}/delete"
+                  <form method="post" data-keep-scroll action="/lists/{{$.List.ID}}/items/{{$itemID}}/delete{{$.ViewQuery}}"
                         data-confirm="Remove “{{.Title}}” from this list?">
                     <button type="submit" class="sm danger">Remove</button>
                   </form>
@@ -116,7 +116,7 @@
                 {{if eq .UserID $.UserID}}
                 <div class="comment-actions">
                   <button type="button" class="text" onclick="document.getElementById('comment-edit-{{.ID}}').showModal()">Edit</button>
-                  <form method="post" action="/lists/{{$.List.ID}}/comments/{{.ID}}/delete"
+                  <form method="post" data-keep-scroll action="/lists/{{$.List.ID}}/comments/{{.ID}}/delete{{$.ViewQuery}}"
                         data-confirm="Delete this comment?">
                     <button type="submit" class="text danger">Delete</button>
                   </form>
@@ -128,7 +128,7 @@
               <dialog id="comment-edit-{{.ID}}" class="modal" onclick="if (event.target === this) this.close()">
                 <div class="modal-body">
                   <h3>Edit your comment</h3>
-                  <form class="stack" method="post" action="/lists/{{$.List.ID}}/comments/{{.ID}}/update" style="margin-top: 1rem">
+                  <form class="stack" method="post" data-keep-scroll action="/lists/{{$.List.ID}}/comments/{{.ID}}/update{{$.ViewQuery}}" style="margin-top: 1rem">
                     <textarea name="body" maxlength="500" required aria-label="Comment">{{.Body}}</textarea>
                     <div class="modal-actions" style="margin-top: 0">
                       <button type="button" onclick="this.closest('dialog').close()">Cancel</button>
@@ -146,7 +146,7 @@
           <dialog id="comment-modal-{{$itemID}}" class="modal" onclick="if (event.target === this) this.close()">
             <div class="modal-body">
               <h3>Comment on {{.Title}}</h3>
-              <form class="stack" method="post" action="/lists/{{$.List.ID}}/items/{{$itemID}}/comments" style="margin-top: 1rem">
+              <form class="stack" method="post" data-keep-scroll action="/lists/{{$.List.ID}}/items/{{$itemID}}/comments{{$.ViewQuery}}" style="margin-top: 1rem">
                 <textarea name="body" maxlength="500" required placeholder="e.g. We should get the director's cut" aria-label="Comment"></textarea>
                 <div class="modal-actions" style="margin-top: 0">
                   <button type="button" onclick="this.closest('dialog').close()">Cancel</button>
@@ -254,6 +254,22 @@
   <script>document.getElementById('list-settings').showModal();</script>
   {{end}}
   <script>
+    // Commenting and removing reload the page, so come back to the same spot.
+    (function () {
+      var key = "scroll:" + location.pathname;
+      // On window, so it runs after the confirm prompt has had its say.
+      window.addEventListener("submit", function (e) {
+        if (!e.defaultPrevented && e.target.matches("[data-keep-scroll]")) {
+          sessionStorage.setItem(key, window.scrollY);
+        }
+      });
+      var saved = sessionStorage.getItem(key);
+      if (saved !== null) {
+        sessionStorage.removeItem(key);
+        window.scrollTo(0, Number(saved));
+      }
+    })();
+
     // Comments and descriptions are clamped to three lines. Highlighting any part
     // of one shows all of it, and it collapses again once the selection moves on.
     document.addEventListener("selectionchange", function () {

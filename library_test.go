@@ -1,6 +1,7 @@
 package main
 
 import (
+	"net/url"
 	"reflect"
 	"strings"
 	"testing"
@@ -68,6 +69,27 @@ func TestFilterByLibrary(t *testing.T) {
 			}
 			if !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("filterByLibrary() kept %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestViewQuery(t *testing.T) {
+	t.Parallel()
+	tests := []struct{ name, query, want string }{
+		{name: "default view", query: "", want: ""},
+		{name: "sort and filter", query: "sort=name&missing=3", want: "?missing=3&sort=name"},
+		{name: "unknown values dropped", query: "sort=x&missing=y&next=//evil", want: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			query, err := url.ParseQuery(tt.query)
+			if err != nil {
+				t.Fatalf("unable to parse '%s': %v", tt.query, err)
+			}
+			if got := viewQuery(query); got != tt.want {
+				t.Errorf("viewQuery(%q) = %q, want %q", tt.query, got, tt.want)
 			}
 		})
 	}
