@@ -434,6 +434,7 @@ func (a *App) listPage(w http.ResponseWriter, r *http.Request) {
 		a.serverError(w, err)
 		return
 	}
+	list.Count = len(items) // before any filter hides some
 	comments, err := a.store.ListListComments(r.Context(), list.ID)
 	if err != nil {
 		a.serverError(w, err)

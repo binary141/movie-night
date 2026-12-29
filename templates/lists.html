@@ -31,6 +31,7 @@
               {{else}}<span class="muted">by {{.OwnerName}}</span>
                 {{if eq .Access "editor"}}<span class="chip accent">Can edit</span>{{else if eq .Access "viewer"}}{{if not .IsPublic}}<span class="chip accent">Shared with you</span>{{end}}{{end}}
               {{end}}
+              <span class="chip">{{.Count}} {{if eq .Count 1}}title{{else}}titles{{end}}</span>
               <span class="chip">{{if .IsPublic}}Public{{else}}Private{{end}}</span>
               <span class="row-chevron" aria-hidden="true">›</span>
             </span>

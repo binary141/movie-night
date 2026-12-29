@@ -250,6 +250,7 @@ type List struct {
 	OwnerName string
 	Name      string
 	IsPublic  bool
+	Count     int // titles on the list; set by ListVisibleLists and the list page
 	// Access is the current user's role on the list: roleOwner, roleEditor,
 	// roleViewer, or empty when they have no access. Set by the list loaders.
 	Access string
@@ -366,7 +367,8 @@ func (s *Store) CreateList(ctx context.Context, ownerID int, name string, isPubl
 func (s *Store) ListVisibleLists(ctx context.Context, userID int) ([]List, error) {
 	rows, err := s.pool.Query(ctx,
 		`SELECT l.id, l.owner_id, u.username, l.name, l.is_public,
-		        CASE WHEN l.owner_id = $1 THEN $2 ELSE COALESCE(m.role, '') END
+		        CASE WHEN l.owner_id = $1 THEN $2 ELSE COALESCE(m.role, '') END,
+		        (SELECT count(*) FROM list_items i WHERE i.list_id = l.id)
 		 FROM lists l
 		 JOIN users u ON u.id = l.owner_id
 		 LEFT JOIN list_members m ON m.list_id = l.id AND m.user_id = $1
@@ -384,7 +386,7 @@ func (s *Store) ListVisibleLists(ctx context.Context, userID int) ([]List, error
 	var lists []List
 	for rows.Next() {
 		var l List
-		if err := rows.Scan(&l.ID, &l.OwnerID, &l.OwnerName, &l.Name, &l.IsPublic, &l.Access); err != nil {
+		if err := rows.Scan(&l.ID, &l.OwnerID, &l.OwnerName, &l.Name, &l.IsPublic, &l.Access, &l.Count); err != nil {
 			return nil, err
 		}
 		lists = append(lists, l)

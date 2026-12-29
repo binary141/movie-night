@@ -17,6 +17,7 @@
         <p class="muted sub">
           <span>by {{.List.OwnerName}}</span>
           <span class="chip">{{if .List.IsPublic}}Public{{else}}Private{{end}}</span>
+          <span class="chip">{{.List.Count}} {{if eq .List.Count 1}}title{{else}}titles{{end}}</span>
           {{if not .IsOwner}}<span class="chip accent">{{if .CanEdit}}You can edit{{else}}View only{{end}}</span>{{end}}
         </p>
       </div>
