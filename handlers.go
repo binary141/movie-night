@@ -334,7 +334,8 @@ type listData struct {
 	Missing     string
 	MissingName string // name of the library being filtered on
 	Sort        string // one of the sort constants
-	ViewQuery   string // sort and filter, for forms that come back to this view
+	Query       string // show only titles containing this
+	ViewQuery   string // sort, filter and search, for forms that come back to this view
 	CopyTargets []Library
 	Notice      string // result of the last copy to a library
 }
@@ -418,7 +419,19 @@ func (a *App) loadList(w http.ResponseWriter, r *http.Request, need string) (Lis
 	return list, true
 }
 
-// viewQuery returns the query string holding a list page's sort and filter,
+// searchTitles returns the items whose title contains query, ignoring case.
+func searchTitles(items []ListItem, query string) []ListItem {
+	query = strings.ToLower(query)
+	kept := items[:0]
+	for _, item := range items {
+		if strings.Contains(strings.ToLower(item.Title), query) {
+			kept = append(kept, item)
+		}
+	}
+	return kept
+}
+
+// viewQuery returns the query string holding a list page's sort, filter and search,
 // including the "?", or "" for the default view. Only known values are kept,
 // so it's safe to put in a redirect.
 func viewQuery(query url.Values) string {
@@ -430,6 +443,9 @@ func viewQuery(query url.Values) string {
 	missing := query.Get("missing")
 	if _, err := strconv.Atoi(missing); err == nil || missing == missingAny {
 		view.Set("missing", missing)
+	}
+	if search := strings.TrimSpace(query.Get("q")); search != "" && len(search) <= maxFilmTitleLen {
+		view.Set("q", search)
 	}
 	if len(view) == 0 {
 		return ""
@@ -450,12 +466,18 @@ func (a *App) listPage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unknown sort order", http.StatusBadRequest)
 		return
 	}
+	search := strings.TrimSpace(r.URL.Query().Get("q"))
+	if len(search) > maxFilmTitleLen {
+		http.Error(w, "search must be at most 200 characters", http.StatusBadRequest)
+		return
+	}
 	items, err := a.store.ListListItems(r.Context(), list.ID, order)
 	if err != nil {
 		a.serverError(w, err)
 		return
 	}
 	list.Count = len(items) // before any filter hides some
+	items = searchTitles(items, search)
 	comments, err := a.store.ListListComments(r.Context(), list.ID)
 	if err != nil {
 		a.serverError(w, err)
@@ -474,7 +496,7 @@ func (a *App) listPage(w http.ResponseWriter, r *http.Request) {
 		a.serverError(w, err)
 		return
 	}
-	data := listData{Libraries: libraries, Sort: order}
+	data := listData{Libraries: libraries, Sort: order, Query: search}
 	if len(libraries) > 0 {
 		inLibraries, err := a.store.ListItemLibraries(r.Context(), list.ID)
 		if err != nil {

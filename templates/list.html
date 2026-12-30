@@ -23,7 +23,7 @@
       </div>
       {{if .CanEdit}}
       <div class="page-actions">
-        {{if or .Items .Missing}}
+        {{if .List.Count}}
         <button type="button" onclick="document.getElementById('copy-list').showModal()">Copy to library…</button>
         {{end}}
         {{if .IsOwner}}
@@ -39,7 +39,7 @@
     {{template "add-title" (addTitle (printf "/lists/%d" .List.ID) "Add to this list" false)}}
     {{end}}
 
-    {{if or .Items .Missing}}
+    {{if .List.Count}}
     <form class="toolbar list-view" method="get" action="/lists/{{.List.ID}}">
       {{if .Libraries}}
       <select name="missing" aria-label="Filter titles" onchange="this.form.requestSubmit()">
@@ -57,9 +57,14 @@
         <option value="year"{{if eq .Sort "year"}} selected{{end}}>Sort: year, oldest first</option>
         <option value="year-desc"{{if eq .Sort "year-desc"}} selected{{end}}>Sort: year, newest first</option>
       </select>
+      <input type="text" name="q" value="{{.Query}}" placeholder="Search this list…" maxlength="200"
+             autocomplete="off" aria-label="Search this list"
+             hx-get="/lists/{{.List.ID}}" hx-include="closest form" hx-trigger="input changed delay:250ms" hx-sync="this:replace"
+             hx-target="#list-results" hx-select="#list-results" hx-swap="outerHTML" hx-replace-url="true">
     </form>
     {{end}}
 
+    <div id="list-results">
     {{if .Items}}
     <div class="card flush">
       <ul class="items">
@@ -162,12 +167,14 @@
     </div>
     {{else}}
     <div class="empty">
-      {{if .Missing}}<strong>Everything here is in {{if .MissingName}}{{.MissingName}}{{else}}a library{{end}}</strong><a href="/lists/{{.List.ID}}">Show all titles</a>
+      {{if .Query}}<strong>No titles match “{{.Query}}”</strong>{{if .Missing}}The library filter is also on.{{end}}
+      {{else if .Missing}}<strong>Everything here is in {{if .MissingName}}{{.MissingName}}{{else}}a library{{end}}</strong><a href="/lists/{{.List.ID}}">Show all titles</a>
       {{else}}<strong>This list is empty</strong>{{if .CanEdit}}Add a movie or TV show above.{{else}}Nothing has been added yet.{{end}}{{end}}
     </div>
     {{end}}
+    </div>
 
-    {{if and .CanEdit (or .Items .Missing)}}
+    {{if and .CanEdit .List.Count}}
     <dialog id="copy-list" class="modal" onclick="if (event.target === this) this.close()">
       <div class="modal-body">
         <h3>Copy this list to a library</h3>

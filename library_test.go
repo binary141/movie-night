@@ -79,6 +79,7 @@ func TestViewQuery(t *testing.T) {
 	tests := []struct{ name, query, want string }{
 		{name: "default view", query: "", want: ""},
 		{name: "sort and filter", query: "sort=name&missing=3", want: "?missing=3&sort=name"},
+		{name: "search kept and escaped", query: "q=+the+matrix+", want: "?q=the+matrix"},
 		{name: "unknown values dropped", query: "sort=x&missing=y&next=//evil", want: ""},
 	}
 	for _, tt := range tests {
