@@ -3,15 +3,18 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"html/template"
+	"io"
 	"log"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -22,50 +25,30 @@ type App struct {
 	store *Store
 	tmpl  *template.Template
 	omdb  *OMDB
-	hub   *Hub
+	plex  *Plex // nil when Plex isn't configured
+	// registrationCode must be entered to create an account. Empty means anyone
+	// can register.
+	registrationCode string
 }
 
 type ctxKey string
 
 const userKey ctxKey = "user"
-const theaterKey ctxKey = "theater"
 
 const sessionCookie = "movie_night_session"
 
 type loginData struct {
-	Error  string
-	Invite string
+	Error        string
+	CodeRequired bool // show the registration code field
 }
 
-type theatersData struct {
-	Theaters []Theater
-	Error    string
+// authPage is the sign-in page data, with an optional error message.
+func (a *App) authPage(message string) loginData {
+	return loginData{Error: message, CodeRequired: a.registrationCode != ""}
 }
 
-type pageData struct {
-	LoggedIn    bool
-	IsMember    bool
-	Username    string
-	TheaterID   int
-	TheaterName string
-	LoginURL    string
-	Movies      []MovieRow
-	Watched     []WatchedRow
-}
-
-type overviewData struct {
-	Username    string
-	TheaterID   int
-	TheaterName string
-	InviteCode  string
-	Members     []MemberRow
-	IsOwner     bool
-	OwnerID     int
-	Error       string
-}
-
-// --- auth ---
-
+// requireUser redirects anonymous visitors to the sign-in page (or, for htmx
+// requests, asks the browser to navigate there).
 func (a *App) requireUser(next func(http.ResponseWriter, *http.Request)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		cookie, err := r.Cookie(sessionCookie)
@@ -85,127 +68,59 @@ func (a *App) requireUser(next func(http.ResponseWriter, *http.Request)) http.Ha
 	})
 }
 
-// optionalUser loads the current user into context when a valid session
-// cookie is present, but never blocks the request — anonymous visitors
-// continue with no user (currentUser(r).ID == 0). Used for read-only pages
-// that anyone with the link may view.
-func (a *App) optionalUser(next func(http.ResponseWriter, *http.Request)) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if cookie, err := r.Cookie(sessionCookie); err == nil {
-			if user, err := a.store.GetSessionUser(r.Context(), cookie.Value); err == nil {
-				r = r.WithContext(context.WithValue(r.Context(), userKey, user))
-			}
-		}
-		next(w, r)
-	})
-}
-
-// loadTheater reads {theaterID} from the path and stashes the Theater in
-// context without any membership check — anyone with the link (or the id)
-// may view it. Actions that mutate the board still go through
-// requireTheaterMember. Pair with optionalUser so currentUser(r) is set when
-// available.
-func (a *App) loadTheater(next func(http.ResponseWriter, *http.Request)) func(http.ResponseWriter, *http.Request) {
-	return func(w http.ResponseWriter, r *http.Request) {
-		theaterID, err := strconv.Atoi(r.PathValue("theaterID"))
-		if err != nil {
-			http.Error(w, "bad theater id", http.StatusBadRequest)
-			return
-		}
-		theater, err := a.store.GetTheater(r.Context(), theaterID)
-		if err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				http.NotFound(w, r)
-				return
-			}
-			a.serverError(w, err)
-			return
-		}
-		next(w, r.WithContext(context.WithValue(r.Context(), theaterKey, theater)))
-	}
-}
-
-// requireTheaterMember reads {theaterID} from the path and confirms the
-// current user belongs to it, stashing the Theater in context. Must be
-// wrapped by requireUser so currentUser(r) is already populated.
-func (a *App) requireTheaterMember(next func(http.ResponseWriter, *http.Request)) func(http.ResponseWriter, *http.Request) {
-	return func(w http.ResponseWriter, r *http.Request) {
-		theaterID, err := strconv.Atoi(r.PathValue("theaterID"))
-		if err != nil {
-			http.Error(w, "bad theater id", http.StatusBadRequest)
-			return
-		}
-		ok, err := a.store.IsMember(r.Context(), theaterID, currentUser(r).ID)
-		if err != nil {
-			a.serverError(w, err)
-			return
-		}
-		if !ok {
-			if r.Header.Get("HX-Request") == "true" {
-				w.Header().Set("HX-Redirect", "/theaters")
-				w.WriteHeader(http.StatusForbidden)
-				return
-			}
-			http.Redirect(w, r, "/theaters", http.StatusSeeOther)
-			return
-		}
-		theater, err := a.store.GetTheater(r.Context(), theaterID)
-		if err != nil {
-			a.serverError(w, err)
-			return
-		}
-		next(w, r.WithContext(context.WithValue(r.Context(), theaterKey, theater)))
-	}
-}
-
 func currentUser(r *http.Request) User {
 	u, _ := r.Context().Value(userKey).(User)
 	return u
 }
 
-func currentTheater(r *http.Request) Theater {
-	t, _ := r.Context().Value(theaterKey).(Theater)
-	return t
+// rootRedirect sends everyone to the lists page, the app's only feature.
+func (a *App) rootRedirect(w http.ResponseWriter, r *http.Request) {
+	http.Redirect(w, r, "/lists", http.StatusSeeOther)
 }
 
 func (a *App) loginPage(w http.ResponseWriter, r *http.Request) {
-	invite := strings.TrimSpace(r.URL.Query().Get("invite"))
 	if cookie, err := r.Cookie(sessionCookie); err == nil {
-		if user, err := a.store.GetSessionUser(r.Context(), cookie.Value); err == nil {
-			a.redirectAfterAuth(w, r, user.ID, invite)
+		if _, err := a.store.GetSessionUser(r.Context(), cookie.Value); err == nil {
+			http.Redirect(w, r, "/lists", http.StatusSeeOther)
 			return
 		}
 	}
-	a.render(w, "login.html", loginData{Invite: invite})
+	a.render(w, "login.html", a.authPage(""))
 }
 
 func (a *App) login(w http.ResponseWriter, r *http.Request) {
 	username := strings.TrimSpace(r.FormValue("username"))
 	password := r.FormValue("password")
-	invite := strings.TrimSpace(r.FormValue("invite"))
 
 	id, hash, err := a.store.GetUserCredentials(r.Context(), username)
 	if err != nil || bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)) != nil {
 		w.WriteHeader(http.StatusUnauthorized)
-		a.render(w, "login.html", loginData{Error: "Invalid username or password.", Invite: invite})
+		a.render(w, "login.html", a.authPage("Invalid username or password."))
 		return
 	}
-	a.startSession(w, r, id, invite)
+	a.startSession(w, r, id)
 }
 
 func (a *App) register(w http.ResponseWriter, r *http.Request) {
+	// Check the code first so someone without it learns nothing else, such as
+	// which usernames are taken.
+	code := r.FormValue("code")
+	if a.registrationCode != "" && subtle.ConstantTimeCompare([]byte(code), []byte(a.registrationCode)) != 1 {
+		w.WriteHeader(http.StatusForbidden)
+		a.render(w, "login.html", a.authPage("That registration code is not valid."))
+		return
+	}
 	username := strings.TrimSpace(r.FormValue("username"))
 	password := r.FormValue("password")
-	invite := strings.TrimSpace(r.FormValue("invite"))
 
-	if username == "" || len(username) > 50 {
+	if username == "" || len(username) > maxUsernameLen {
 		w.WriteHeader(http.StatusBadRequest)
-		a.render(w, "login.html", loginData{Error: "Username must be 1-50 characters.", Invite: invite})
+		a.render(w, "login.html", a.authPage("Username must be 1-50 characters."))
 		return
 	}
 	if len(password) < 4 {
 		w.WriteHeader(http.StatusBadRequest)
-		a.render(w, "login.html", loginData{Error: "Password must be at least 4 characters.", Invite: invite})
+		a.render(w, "login.html", a.authPage("Password must be at least 4 characters."))
 		return
 	}
 
@@ -219,16 +134,16 @@ func (a *App) register(w http.ResponseWriter, r *http.Request) {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
 			w.WriteHeader(http.StatusConflict)
-			a.render(w, "login.html", loginData{Error: "That username is already taken.", Invite: invite})
+			a.render(w, "login.html", a.authPage("That username is already taken."))
 			return
 		}
 		a.serverError(w, err)
 		return
 	}
-	a.startSession(w, r, id, invite)
+	a.startSession(w, r, id)
 }
 
-func (a *App) startSession(w http.ResponseWriter, r *http.Request, userID int, invite string) {
+func (a *App) startSession(w http.ResponseWriter, r *http.Request, userID int) {
 	buf := make([]byte, 32)
 	if _, err := rand.Read(buf); err != nil {
 		a.serverError(w, err)
@@ -247,22 +162,7 @@ func (a *App) startSession(w http.ResponseWriter, r *http.Request, userID int, i
 		SameSite: http.SameSiteLaxMode,
 		MaxAge:   30 * 24 * 60 * 60,
 	})
-	a.redirectAfterAuth(w, r, userID, invite)
-}
-
-// redirectAfterAuth sends a freshly authenticated user straight into the
-// theater they were invited to, joining them if needed. With no invite
-// code it falls back to the normal root redirect.
-func (a *App) redirectAfterAuth(w http.ResponseWriter, r *http.Request, userID int, invite string) {
-	if invite != "" {
-		theater, err := a.store.JoinTheaterByCode(r.Context(), invite, userID)
-		if err == nil {
-			http.Redirect(w, r, fmt.Sprintf("/t/%d/", theater.ID), http.StatusSeeOther)
-			return
-		}
-		log.Printf("invite join %q: %v", invite, err)
-	}
-	http.Redirect(w, r, "/", http.StatusSeeOther)
+	http.Redirect(w, r, "/lists", http.StatusSeeOther)
 }
 
 func (a *App) logout(w http.ResponseWriter, r *http.Request) {
@@ -275,174 +175,13 @@ func (a *App) logout(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/login", http.StatusSeeOther)
 }
 
-// invite handles a shared invite link. Logged-in users join the theater
-// immediately; logged-out visitors land on the read-only board so they can
-// see the queue, with the invite code carried along so signing in from there
-// still joins them.
-func (a *App) invite(w http.ResponseWriter, r *http.Request) {
-	code := strings.TrimSpace(strings.ToLower(r.PathValue("code")))
-	if cookie, err := r.Cookie(sessionCookie); err == nil {
-		if user, err := a.store.GetSessionUser(r.Context(), cookie.Value); err == nil {
-			a.redirectAfterAuth(w, r, user.ID, code)
-			return
-		}
-	}
-	theater, err := a.store.GetTheaterByCode(r.Context(), code)
-	if err != nil {
-		// Unknown or bad code — fall back to the sign-in page.
-		http.Redirect(w, r, "/login?invite="+url.QueryEscape(code), http.StatusSeeOther)
-		return
-	}
-	http.Redirect(w, r, fmt.Sprintf("/t/%d/?invite=%s", theater.ID, url.QueryEscape(code)), http.StatusSeeOther)
-}
-
 // --- pages ---
-
-// rootRedirect sends a logged-in user straight to their theater if they
-// belong to exactly one, otherwise to the theater picker.
-func (a *App) rootRedirect(w http.ResponseWriter, r *http.Request) {
-	theaters, err := a.store.ListUserTheaters(r.Context(), currentUser(r).ID)
-	if err != nil {
-		a.serverError(w, err)
-		return
-	}
-	if len(theaters) == 1 {
-		http.Redirect(w, r, fmt.Sprintf("/t/%d/", theaters[0].ID), http.StatusSeeOther)
-		return
-	}
-	http.Redirect(w, r, "/theaters", http.StatusSeeOther)
-}
-
-func (a *App) theatersPage(w http.ResponseWriter, r *http.Request) {
-	theaters, err := a.store.ListUserTheaters(r.Context(), currentUser(r).ID)
-	if err != nil {
-		a.serverError(w, err)
-		return
-	}
-	a.render(w, "theaters.html", theatersData{Theaters: theaters})
-}
-
-func (a *App) createTheater(w http.ResponseWriter, r *http.Request) {
-	name := strings.TrimSpace(r.FormValue("name"))
-	if name == "" || len(name) > 100 {
-		theaters, _ := a.store.ListUserTheaters(r.Context(), currentUser(r).ID)
-		w.WriteHeader(http.StatusBadRequest)
-		a.render(w, "theaters.html", theatersData{Theaters: theaters, Error: "Theater name must be 1-100 characters."})
-		return
-	}
-	theater, err := a.store.CreateTheater(r.Context(), name, currentUser(r).ID)
-	if err != nil {
-		a.serverError(w, err)
-		return
-	}
-	http.Redirect(w, r, fmt.Sprintf("/t/%d/", theater.ID), http.StatusSeeOther)
-}
-
-func (a *App) joinTheater(w http.ResponseWriter, r *http.Request) {
-	code := strings.TrimSpace(strings.ToLower(r.FormValue("code")))
-	theater, err := a.store.JoinTheaterByCode(r.Context(), code, currentUser(r).ID)
-	if err != nil {
-		theaters, _ := a.store.ListUserTheaters(r.Context(), currentUser(r).ID)
-		w.WriteHeader(http.StatusNotFound)
-		a.render(w, "theaters.html", theatersData{Theaters: theaters, Error: "That invite code doesn't match any theater."})
-		return
-	}
-	http.Redirect(w, r, fmt.Sprintf("/t/%d/", theater.ID), http.StatusSeeOther)
-}
-
-func (a *App) index(w http.ResponseWriter, r *http.Request) {
-	data, err := a.boardData(r)
-	if err != nil {
-		a.serverError(w, err)
-		return
-	}
-	a.render(w, "index.html", data)
-}
-
-// board re-renders the movie board for the requesting user — used both by
-// the normal htmx swaps and by clients reacting to a websocket notification.
-func (a *App) board(w http.ResponseWriter, r *http.Request) {
-	a.renderBoard(w, r)
-}
-
-func (a *App) theaterOverview(w http.ResponseWriter, r *http.Request) {
-	theater := currentTheater(r)
-	members, err := a.store.ListMembers(r.Context(), theater.ID)
-	if err != nil {
-		a.serverError(w, err)
-		return
-	}
-	a.render(w, "overview.html", overviewData{
-		Username:    currentUser(r).Username,
-		TheaterID:   theater.ID,
-		TheaterName: theater.Name,
-		InviteCode:  theater.InviteCode,
-		Members:     members,
-		IsOwner:     currentUser(r).ID == theater.CreatedBy,
-		OwnerID:     theater.CreatedBy,
-	})
-}
-
-// deleteTheater lets the theater's creator permanently delete it; this
-// cascades to its members, movies, and votes.
-func (a *App) deleteTheater(w http.ResponseWriter, r *http.Request) {
-	theater := currentTheater(r)
-	if currentUser(r).ID != theater.CreatedBy {
-		http.Error(w, "only the theater owner can do that", http.StatusForbidden)
-		return
-	}
-	if err := a.store.DeleteTheater(r.Context(), theater.ID); err != nil {
-		a.serverError(w, err)
-		return
-	}
-	http.Redirect(w, r, "/theaters", http.StatusSeeOther)
-}
-
-// removeMember lets the theater's creator remove another member, clearing
-// their vote on any pending movie so it no longer counts toward the tally.
-func (a *App) removeMember(w http.ResponseWriter, r *http.Request) {
-	theater := currentTheater(r)
-	if currentUser(r).ID != theater.CreatedBy {
-		http.Error(w, "only the theater owner can do that", http.StatusForbidden)
-		return
-	}
-	targetID, err := strconv.Atoi(r.PathValue("userID"))
-	if err != nil {
-		http.Error(w, "bad user id", http.StatusBadRequest)
-		return
-	}
-	if targetID == theater.CreatedBy {
-		http.Error(w, "the owner can't be removed", http.StatusBadRequest)
-		return
-	}
-	if err := a.store.RemoveMember(r.Context(), theater.ID, targetID); err != nil {
-		a.serverError(w, err)
-		return
-	}
-	http.Redirect(w, r, fmt.Sprintf("/t/%d/overview", theater.ID), http.StatusSeeOther)
-}
-
-func (a *App) addMovie(w http.ResponseWriter, r *http.Request) {
-	title := strings.TrimSpace(r.FormValue("title"))
-	imdbID := strings.TrimSpace(r.FormValue("imdbid"))
-	year := strings.TrimSpace(r.FormValue("year"))
-	poster := strings.TrimSpace(r.FormValue("poster"))
-	if title != "" && len(title) <= 200 && len(imdbID) <= 20 && len(year) <= 20 && len(poster) <= 500 {
-		details := a.lookupTitleDetails(r.Context(), imdbID, title)
-		if err := a.store.AddMovie(r.Context(), currentTheater(r).ID, title, imdbID, year, poster, details, currentUser(r).ID); err != nil {
-			a.serverError(w, err)
-			return
-		}
-		a.hub.Broadcast()
-	}
-	a.renderBoard(w, r)
-}
 
 // lookupTitleDetails fetches Plot/Runtime/Genre/Director/Rating for a movie
 // being added, cache-first like the search endpoint. It never fails the add
 // — on a miss or an OMDb error, the movie is still added with these details
 // left blank.
-func (a *App) lookupTitleDetails(ctx context.Context, imdbID, title string) TitleSearchResult {
+func (a *App) lookupTitleDetails(ctx context.Context, mediaType, imdbID, title string) TitleSearchResult {
 	if a.omdb == nil {
 		return TitleSearchResult{}
 	}
@@ -451,7 +190,7 @@ func (a *App) lookupTitleDetails(ctx context.Context, imdbID, title string) Titl
 	// normalized title, matching the search cache's key style.
 	key := imdbID
 	if key == "" {
-		key = strings.ToLower(strings.Join(strings.Fields(title), " "))
+		key = cacheKey(mediaType, title, 1)
 	}
 
 	details, hit, err := a.store.GetCachedTitle(ctx, key)
@@ -462,7 +201,7 @@ func (a *App) lookupTitleDetails(ctx context.Context, imdbID, title string) Titl
 		return details
 	}
 
-	result, err := a.omdb.SearchTitle(ctx, imdbID, title)
+	result, err := a.omdb.SearchTitle(ctx, imdbID, title, mediaType)
 	if err != nil {
 		log.Printf("omdb title lookup %q: %v", key, err)
 		return TitleSearchResult{}
@@ -476,152 +215,698 @@ func (a *App) lookupTitleDetails(ctx context.Context, imdbID, title string) Titl
 	return *result
 }
 
-// deleteMovie removes a pending movie. Only the person who added it, or the
-// theater's creator, may do so.
-func (a *App) deleteMovie(w http.ResponseWriter, r *http.Request) {
-	movieID, err := strconv.Atoi(r.PathValue("id"))
+// maxSearchPages caps how far "Show more" can go: 5 pages is 50 results.
+const maxSearchPages = 5
+
+// cacheKey normalizes a query so "The Matrix" and "the  matrix" share one
+// cache entry. Movies on page 1 keep the bare key that was used before TV
+// support and paging, so their existing cache entries still hit.
+func cacheKey(mediaType, query string, page int) string {
+	key := strings.ToLower(strings.Join(strings.Fields(query), " "))
+	if mediaType != mediaMovie {
+		key = mediaType + ":" + key
+	}
+	if page > 1 {
+		key += "#page=" + strconv.Itoa(page)
+	}
+	return key
+}
+
+// cachedSearch returns one OMDb page of results, serving repeats from the
+// Postgres cache so a repeat search never spends an API credit.
+func (a *App) cachedSearch(ctx context.Context, query, mediaType string, page int) ([]SearchResult, error) {
+	key := cacheKey(mediaType, query, page)
+
+	results, hit, err := a.store.GetCachedSearch(ctx, key)
 	if err != nil {
-		http.Error(w, "bad movie id", http.StatusBadRequest)
+		log.Printf("search cache read %q: %v", key, err)
+	}
+	if hit {
+		return results, nil
+	}
+	if a.omdb == nil {
+		return nil, errSearchDisabled
+	}
+	results, err = a.omdb.Search(ctx, query, mediaType, page)
+	if err != nil {
+		return nil, err
+	}
+	if err := a.store.CacheSearch(ctx, key, results); err != nil {
+		log.Printf("search cache write %q: %v", key, err)
+	}
+	return results, nil
+}
+
+var errSearchDisabled = errors.New("movie search is not configured")
+
+// pagedResults is the set of matches shown so far, and whether OMDb may have
+// more beyond the last page fetched.
+type pagedResults struct {
+	Results []SearchResult
+	HasMore bool
+}
+
+// searchPages fetches OMDb pages 1..pages. It stops at the first short page,
+// which means there is nothing further. A failure on a later page keeps what
+// was already fetched rather than discarding it.
+func (a *App) searchPages(ctx context.Context, query, mediaType string, pages int) (pagedResults, error) {
+	var out pagedResults
+	for page := 1; page <= pages; page++ {
+		results, err := a.cachedSearch(ctx, query, mediaType, page)
+		if err != nil {
+			if page == 1 {
+				return pagedResults{}, err
+			}
+			log.Printf("omdb search %q page %d: %v", query, page, err)
+			return out, nil
+		}
+		out.Results = append(out.Results, results...)
+		if len(results) < omdbPageSize {
+			return out, nil
+		}
+	}
+	out.HasMore = pages < maxSearchPages
+	return out, nil
+}
+
+// parsePages reads the "pages" query value: how many pages of results to show.
+func parsePages(s string) (int, bool) {
+	if s == "" {
+		return 1, true
+	}
+	pages, err := strconv.Atoi(s)
+	if err != nil || pages < 1 || pages > maxSearchPages {
+		return 0, false
+	}
+	return pages, true
+}
+
+const (
+	maxListNameLen  = 100
+	maxFilmTitleLen = 200
+	maxYearLen      = 20
+	maxPosterLen    = 500
+	maxUsernameLen  = 50
+	maxImdbIDLen    = 20
+	maxCommentLen   = 500
+)
+
+// --- lists ---
+
+type listsData struct {
+	UserID   int
+	Username string
+	Lists    []List
+}
+
+type listData struct {
+	UserID      int
+	Username    string
+	List        List
+	IsOwner     bool
+	CanEdit     bool         // owner or editor: may add and remove titles
+	Members     []ListMember // only loaded for the owner
+	MemberError string
+	Items       []ListItem
+	Libraries   []Library
+	// Missing is the list filter: "" shows everything, missingAny the titles in
+	// no library, and a library id the titles not in that library.
+	Missing     string
+	MissingName string // name of the library being filtered on
+	Sort        string // one of the sort constants
+	Query       string // show only titles containing this
+	ViewQuery   string // sort, filter and search, for forms that come back to this view
+	CopyTargets []Library
+	Notice      string // result of the last copy to a library
+}
+
+func (a *App) listsPage(w http.ResponseWriter, r *http.Request) {
+	user := currentUser(r)
+	lists, err := a.store.ListVisibleLists(r.Context(), user.ID)
+	if err != nil {
+		a.serverError(w, err)
 		return
 	}
-	theater := currentTheater(r)
+	a.render(w, "lists.html", listsData{UserID: user.ID, Username: user.Username, Lists: lists})
+}
+
+func (a *App) createList(w http.ResponseWriter, r *http.Request) {
+	name := strings.TrimSpace(r.FormValue("name"))
+	if name == "" || len(name) > maxListNameLen {
+		http.Error(w, "list name must be 1-100 characters", http.StatusBadRequest)
+		return
+	}
+	isPublic := r.FormValue("public") != ""
+	id, err := a.store.CreateList(r.Context(), currentUser(r).ID, name, isPublic)
+	if err != nil {
+		a.serverError(w, err)
+		return
+	}
+	http.Redirect(w, r, fmt.Sprintf("/lists/%d", id), http.StatusSeeOther)
+}
+
+// roleRank orders roles so a handler can ask for "at least editor".
+var roleRank = map[string]int{roleViewer: 1, roleEditor: 2, roleOwner: 3}
+
+// listAccess returns the user's role on the list: owner, their shared role, or
+// viewer for a public list. Empty means no access.
+func (a *App) listAccess(ctx context.Context, list List, userID int) (string, error) {
+	if list.OwnerID == userID {
+		return roleOwner, nil
+	}
+	role, err := a.store.ListMemberRole(ctx, list.ID, userID)
+	if err != nil || role != "" {
+		return role, err
+	}
+	if list.IsPublic {
+		return roleViewer, nil
+	}
+	return "", nil
+}
+
+// loadList loads the list in the request path for a user who needs at least
+// the given role. Lists the user can't see look exactly like missing ones (404);
+// a user who can see the list but lacks the role gets 403. On success the
+// returned list has Access set.
+func (a *App) loadList(w http.ResponseWriter, r *http.Request, need string) (List, bool) {
+	listID, err := strconv.Atoi(r.PathValue("id"))
+	if err != nil {
+		http.Error(w, "bad list id", http.StatusBadRequest)
+		return List{}, false
+	}
+	list, err := a.store.GetList(r.Context(), listID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		http.NotFound(w, r)
+		return List{}, false
+	}
+	if err != nil {
+		a.serverError(w, err)
+		return List{}, false
+	}
+	list.Access, err = a.listAccess(r.Context(), list, currentUser(r).ID)
+	if err != nil {
+		a.serverError(w, err)
+		return List{}, false
+	}
+	if list.Access == "" {
+		http.NotFound(w, r)
+		return List{}, false
+	}
+	if roleRank[list.Access] < roleRank[need] {
+		http.Error(w, "you don't have permission to change this list", http.StatusForbidden)
+		return List{}, false
+	}
+	return list, true
+}
+
+// searchTitles returns the items whose title contains query, ignoring case.
+func searchTitles(items []ListItem, query string) []ListItem {
+	query = strings.ToLower(query)
+	kept := items[:0]
+	for _, item := range items {
+		if strings.Contains(strings.ToLower(item.Title), query) {
+			kept = append(kept, item)
+		}
+	}
+	return kept
+}
+
+// viewQuery returns the query string holding a list page's sort, filter and search,
+// including the "?", or "" for the default view. Only known values are kept,
+// so it's safe to put in a redirect.
+func viewQuery(query url.Values) string {
+	view := url.Values{}
+	switch order := query.Get("sort"); order {
+	case sortName, sortNameDesc, sortYearOldest, sortYearNewest:
+		view.Set("sort", order)
+	}
+	missing := query.Get("missing")
+	if _, err := strconv.Atoi(missing); err == nil || missing == missingAny {
+		view.Set("missing", missing)
+	}
+	if search := strings.TrimSpace(query.Get("q")); search != "" && len(search) <= maxFilmTitleLen {
+		view.Set("q", search)
+	}
+	if len(view) == 0 {
+		return ""
+	}
+	return "?" + view.Encode()
+}
+
+// listPage shows a list to anyone who may view it, with each item's comments.
+func (a *App) listPage(w http.ResponseWriter, r *http.Request) {
+	list, ok := a.loadList(w, r, roleViewer)
+	if !ok {
+		return
+	}
+	order := r.URL.Query().Get("sort")
+	switch order {
+	case sortAdded, sortName, sortNameDesc, sortYearOldest, sortYearNewest:
+	default:
+		http.Error(w, "unknown sort order", http.StatusBadRequest)
+		return
+	}
+	search := strings.TrimSpace(r.URL.Query().Get("q"))
+	if len(search) > maxFilmTitleLen {
+		http.Error(w, "search must be at most 200 characters", http.StatusBadRequest)
+		return
+	}
+	items, err := a.store.ListListItems(r.Context(), list.ID, order)
+	if err != nil {
+		a.serverError(w, err)
+		return
+	}
+	list.Count = len(items) // before any filter hides some
+	items = searchTitles(items, search)
+	comments, err := a.store.ListListComments(r.Context(), list.ID)
+	if err != nil {
+		a.serverError(w, err)
+		return
+	}
+	commentsByItem := make(map[int][]ListComment, len(items))
+	for _, c := range comments {
+		commentsByItem[c.ItemID] = append(commentsByItem[c.ItemID], c)
+	}
+	for i := range items {
+		items[i].Comments = commentsByItem[items[i].ID]
+	}
+
+	libraries, err := a.store.Libraries(r.Context())
+	if err != nil {
+		a.serverError(w, err)
+		return
+	}
+	data := listData{Libraries: libraries, Sort: order, Query: search}
+	if len(libraries) > 0 {
+		inLibraries, err := a.store.ListItemLibraries(r.Context(), list.ID)
+		if err != nil {
+			a.serverError(w, err)
+			return
+		}
+		missing := r.URL.Query().Get("missing")
+		if missing == missingAny {
+			data.Missing = missingAny
+		}
+		for _, library := range libraries {
+			if missing == strconv.Itoa(library.ID) {
+				data.Missing, data.MissingName = missing, library.Name
+			}
+		}
+		items = filterByLibrary(items, inLibraries, data.Missing, data.MissingName)
+	}
+
+	data.ViewQuery = viewQuery(r.URL.Query())
+	data.CopyTargets = copyTargets(libraries, 0) // a list isn't a library, so none is left out
+	data.Notice = copiedNotice(r, data.CopyTargets)
+
 	user := currentUser(r)
-	deleted, err := a.store.DeleteMovie(r.Context(), theater.ID, movieID, user.ID, user.ID == theater.CreatedBy)
+	data.UserID = user.ID
+	data.Username = user.Username
+	data.List = list
+	data.IsOwner = list.Access == roleOwner
+	data.CanEdit = roleRank[list.Access] >= roleRank[roleEditor]
+	data.MemberError = memberErrors[r.URL.Query().Get("member_error")]
+	if data.IsOwner {
+		data.Members, err = a.store.ListMembers(r.Context(), list.ID)
+		if err != nil {
+			a.serverError(w, err)
+			return
+		}
+	}
+	reactions, err := a.store.ListReactions(r.Context(), list.ID)
+	if err != nil {
+		a.serverError(w, err)
+		return
+	}
+	for i := range items {
+		items[i].Reactions = newReactionsData(list.ID, items[i].ID, user.ID, reactions)
+	}
+	data.Items = items
+	a.render(w, "list.html", data)
+}
+
+func (a *App) addListComment(w http.ResponseWriter, r *http.Request) {
+	list, ok := a.loadList(w, r, roleViewer)
+	if !ok {
+		return
+	}
+	itemID, err := strconv.Atoi(r.PathValue("itemID"))
+	if err != nil {
+		http.Error(w, "bad item id", http.StatusBadRequest)
+		return
+	}
+	body := strings.TrimSpace(r.FormValue("body"))
+	if body == "" || len(body) > maxCommentLen {
+		http.Error(w, "comment must be 1-500 characters", http.StatusBadRequest)
+		return
+	}
+	added, err := a.store.AddListComment(r.Context(), list.ID, itemID, currentUser(r).ID, body)
+	if err != nil {
+		a.serverError(w, err)
+		return
+	}
+	if !added {
+		http.NotFound(w, r)
+		return
+	}
+	http.Redirect(w, r, fmt.Sprintf("/lists/%d", list.ID)+viewQuery(r.URL.Query()), http.StatusSeeOther)
+}
+
+// updateListComment lets a comment's author change its text.
+func (a *App) updateListComment(w http.ResponseWriter, r *http.Request) {
+	listID, err := strconv.Atoi(r.PathValue("id"))
+	if err != nil {
+		http.Error(w, "bad list id", http.StatusBadRequest)
+		return
+	}
+	commentID, err := strconv.Atoi(r.PathValue("commentID"))
+	if err != nil {
+		http.Error(w, "bad comment id", http.StatusBadRequest)
+		return
+	}
+	body := strings.TrimSpace(r.FormValue("body"))
+	if body == "" || len(body) > maxCommentLen {
+		http.Error(w, "comment must be 1-500 characters", http.StatusBadRequest)
+		return
+	}
+	updated, err := a.store.UpdateListComment(r.Context(), listID, commentID, currentUser(r).ID, body)
+	if err != nil {
+		a.serverError(w, err)
+		return
+	}
+	if !updated {
+		http.NotFound(w, r)
+		return
+	}
+	http.Redirect(w, r, fmt.Sprintf("/lists/%d", listID)+viewQuery(r.URL.Query()), http.StatusSeeOther)
+}
+
+// deleteListComment lets a comment's author remove it. Owners of the list
+// can't delete other people's comments; that keeps the rule simple.
+func (a *App) deleteListComment(w http.ResponseWriter, r *http.Request) {
+	listID, err := strconv.Atoi(r.PathValue("id"))
+	if err != nil {
+		http.Error(w, "bad list id", http.StatusBadRequest)
+		return
+	}
+	commentID, err := strconv.Atoi(r.PathValue("commentID"))
+	if err != nil {
+		http.Error(w, "bad comment id", http.StatusBadRequest)
+		return
+	}
+	deleted, err := a.store.DeleteListComment(r.Context(), listID, commentID, currentUser(r).ID)
 	if err != nil {
 		a.serverError(w, err)
 		return
 	}
 	if !deleted {
-		http.Error(w, "you can only remove a movie you added, unless you're the theater owner", http.StatusForbidden)
+		http.NotFound(w, r)
 		return
 	}
-	a.hub.Broadcast()
-	a.renderBoard(w, r)
+	http.Redirect(w, r, fmt.Sprintf("/lists/%d", listID)+viewQuery(r.URL.Query()), http.StatusSeeOther)
 }
 
-type searchData struct {
-	TheaterID int
+func (a *App) updateList(w http.ResponseWriter, r *http.Request) {
+	list, ok := a.loadList(w, r, roleOwner)
+	if !ok {
+		return
+	}
+	name := strings.TrimSpace(r.FormValue("name"))
+	if name == "" || len(name) > maxListNameLen {
+		http.Error(w, "list name must be 1-100 characters", http.StatusBadRequest)
+		return
+	}
+	isPublic := r.FormValue("public") != ""
+	if err := a.store.UpdateList(r.Context(), list.ID, name, isPublic); err != nil {
+		a.serverError(w, err)
+		return
+	}
+	http.Redirect(w, r, fmt.Sprintf("/lists/%d", list.ID), http.StatusSeeOther)
+}
+
+func (a *App) deleteList(w http.ResponseWriter, r *http.Request) {
+	list, ok := a.loadList(w, r, roleOwner)
+	if !ok {
+		return
+	}
+	if err := a.store.DeleteList(r.Context(), list.ID); err != nil {
+		a.serverError(w, err)
+		return
+	}
+	http.Redirect(w, r, "/lists", http.StatusSeeOther)
+}
+
+type titleSearchData struct {
+	Base      string // path of the list or library being added to
+	MediaType string
 	Results   []SearchResult
+	HasMore   bool
+	NextPages int
 	Message   string
 }
 
-func (a *App) search(w http.ResponseWriter, r *http.Request) {
-	theaterID := currentTheater(r).ID
-	query := strings.TrimSpace(r.FormValue("title"))
-	if len(query) < 2 {
-		a.render(w, "search-results", searchData{TheaterID: theaterID})
-		return
-	}
-
-	// Cache key: case- and whitespace-insensitive so "The Matrix" and
-	// "the  matrix" share one entry.
-	key := strings.ToLower(strings.Join(strings.Fields(query), " "))
-
-	results, hit, err := a.store.GetCachedSearch(r.Context(), key)
-	if err != nil {
-		log.Printf("search cache read %q: %v", key, err)
-	}
-	if !hit {
-		if a.omdb == nil {
-			a.render(w, "search-results", searchData{
-				TheaterID: theaterID,
-				Message:   "Movie search is not configured — set OMDB_API_KEY in .env. You can still add the title as typed.",
-			})
-			return
-		}
-		results, err = a.omdb.Search(r.Context(), query)
-		if err != nil {
-			log.Printf("omdb search %q: %v", query, err)
-			a.render(w, "search-results", searchData{TheaterID: theaterID, Message: "Search failed — you can still add the title as typed."})
-			return
-		}
-		if err := a.store.CacheSearch(r.Context(), key, results); err != nil {
-			log.Printf("search cache write %q: %v", key, err)
-		}
-	}
-
-	if len(results) > 6 {
-		results = results[:6]
-	}
-
-	a.render(w, "search-results", searchData{TheaterID: theaterID, Results: results})
+// titleSearchForm is the validated query of an add-a-title search box.
+type titleSearchForm struct {
+	Query     string
+	MediaType string
+	Pages     int
 }
 
-func (a *App) vote(w http.ResponseWriter, r *http.Request) {
-	movieID, err := strconv.Atoi(r.PathValue("id"))
-	if err != nil {
-		http.Error(w, "bad movie id", http.StatusBadRequest)
+func parseTitleSearch(r *http.Request) (titleSearchForm, error) {
+	mediaType, ok := parseMediaType(r.FormValue("type"))
+	if !ok {
+		return titleSearchForm{}, errors.New("bad media type")
+	}
+	pages, ok := parsePages(r.FormValue("pages"))
+	if !ok {
+		return titleSearchForm{}, errors.New("bad pages")
+	}
+	return titleSearchForm{Query: strings.TrimSpace(r.FormValue("title")), MediaType: mediaType, Pages: pages}, nil
+}
+
+// titleSearch finds OMDb matches for an add-a-title box. A failed search is
+// reported in the returned Message.
+func (a *App) titleSearch(ctx context.Context, base string, form titleSearchForm) titleSearchData {
+	data := titleSearchData{Base: base, MediaType: form.MediaType, NextPages: form.Pages + 1}
+	if len(form.Query) < 2 {
+		return data
+	}
+	found, err := a.searchPages(ctx, form.Query, form.MediaType, form.Pages)
+	switch {
+	case errors.Is(err, errSearchDisabled):
+		data.Message = "Movie search is not configured — set OMDB_API_KEY in .env, or use the manual form below."
+	case err != nil:
+		log.Printf("omdb search %q: %v", form.Query, err)
+		data.Message = "Search failed — use the manual form below."
+	default:
+		data.Results = found.Results
+		data.HasMore = found.HasMore
+	}
+	return data
+}
+
+// listSearch renders OMDb matches for the list's add-a-movie box. Only people
+// who can add titles get results.
+func (a *App) listSearch(w http.ResponseWriter, r *http.Request) {
+	list, ok := a.loadList(w, r, roleEditor)
+	if !ok {
 		return
 	}
-	if err := a.store.ToggleVote(r.Context(), currentTheater(r).ID, currentUser(r).ID, movieID); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	form, err := parseTitleSearch(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	a.render(w, "title-search-results", a.titleSearch(r.Context(), fmt.Sprintf("/lists/%d", list.ID), form))
+}
+
+// titleForm is a validated movie or show submitted to be added.
+type titleForm struct {
+	Title     string
+	Year      string
+	Poster    string
+	ImdbID    string
+	MediaType string
+}
+
+func parseTitleForm(r *http.Request) (titleForm, error) {
+	mediaType, ok := parseMediaType(r.FormValue("type"))
+	if !ok {
+		return titleForm{}, errors.New("bad media type")
+	}
+	form := titleForm{
+		Title:     strings.TrimSpace(r.FormValue("title")),
+		Year:      strings.TrimSpace(r.FormValue("year")),
+		Poster:    strings.TrimSpace(r.FormValue("poster")),
+		ImdbID:    strings.TrimSpace(r.FormValue("imdbid")),
+		MediaType: mediaType,
+	}
+	if form.Title == "" || len(form.Title) > maxFilmTitleLen || len(form.Year) > maxYearLen ||
+		len(form.Poster) > maxPosterLen || len(form.ImdbID) > maxImdbIDLen {
+		return titleForm{}, errors.New("title must be 1-200 characters, year at most 20, poster at most 500")
+	}
+	return form, nil
+}
+
+func (a *App) addListItem(w http.ResponseWriter, r *http.Request) {
+	list, ok := a.loadList(w, r, roleEditor)
+	if !ok {
+		return
+	}
+	form, err := parseTitleForm(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	details := a.lookupTitleDetails(r.Context(), form.MediaType, form.ImdbID, form.Title)
+	if err := a.store.AddListItem(r.Context(), list.ID, currentUser(r).ID, form.Title, form.Year, form.Poster, form.MediaType, details); err != nil {
 		a.serverError(w, err)
 		return
 	}
-	a.hub.Broadcast()
-	a.renderBoard(w, r)
+	http.Redirect(w, r, fmt.Sprintf("/lists/%d", list.ID), http.StatusSeeOther)
 }
 
-func (a *App) markWatched(w http.ResponseWriter, r *http.Request) {
-	movieID, err := strconv.Atoi(r.PathValue("id"))
-	if err != nil {
-		http.Error(w, "bad movie id", http.StatusBadRequest)
+func (a *App) deleteListItem(w http.ResponseWriter, r *http.Request) {
+	list, ok := a.loadList(w, r, roleEditor)
+	if !ok {
 		return
 	}
-	if err := a.store.MarkWatched(r.Context(), currentTheater(r).ID, movieID); err != nil {
+	itemID, err := strconv.Atoi(r.PathValue("itemID"))
+	if err != nil {
+		http.Error(w, "bad item id", http.StatusBadRequest)
+		return
+	}
+	if err := a.store.DeleteListItem(r.Context(), list.ID, itemID); err != nil {
 		a.serverError(w, err)
 		return
 	}
-	a.hub.Broadcast()
-	a.renderBoard(w, r)
+	http.Redirect(w, r, fmt.Sprintf("/lists/%d", list.ID)+viewQuery(r.URL.Query()), http.StatusSeeOther)
+}
+
+// memberErrors maps the member_error codes the sharing handlers redirect with
+// to messages, so the page never echoes request text.
+var memberErrors = map[string]string{
+	"unknown_user": "No one has that username.",
+	"self":         "You already own this list.",
+}
+
+// setListMember shares the list with a user, or changes their role.
+func (a *App) setListMember(w http.ResponseWriter, r *http.Request) {
+	list, ok := a.loadList(w, r, roleOwner)
+	if !ok {
+		return
+	}
+	role := r.FormValue("role")
+	if role != roleViewer && role != roleEditor {
+		http.Error(w, "role must be viewer or editor", http.StatusBadRequest)
+		return
+	}
+	back := fmt.Sprintf("/lists/%d", list.ID)
+	userID, err := a.store.UserIDByUsername(r.Context(), strings.TrimSpace(r.FormValue("username")))
+	if errors.Is(err, pgx.ErrNoRows) {
+		http.Redirect(w, r, back+"?member_error=unknown_user", http.StatusSeeOther)
+		return
+	}
+	if err != nil {
+		a.serverError(w, err)
+		return
+	}
+	if userID == list.OwnerID {
+		http.Redirect(w, r, back+"?member_error=self", http.StatusSeeOther)
+		return
+	}
+	if err := a.store.SetListMember(r.Context(), list.ID, userID, role); err != nil {
+		a.serverError(w, err)
+		return
+	}
+	http.Redirect(w, r, back, http.StatusSeeOther)
+}
+
+// maxShareSuggestions caps the usernames offered while typing in the share box.
+const maxShareSuggestions = 8
+
+// listMemberCandidates renders username suggestions for the share box: users
+// whose name starts with what the owner has typed so far.
+func (a *App) listMemberCandidates(w http.ResponseWriter, r *http.Request) {
+	list, ok := a.loadList(w, r, roleOwner)
+	if !ok {
+		return
+	}
+	prefix := strings.TrimSpace(r.FormValue("username"))
+	if prefix == "" || len(prefix) > maxUsernameLen {
+		a.render(w, "user-suggestions", []string(nil))
+		return
+	}
+	usernames, err := a.store.SearchShareCandidates(r.Context(), list.ID, list.OwnerID, prefix, maxShareSuggestions)
+	if err != nil {
+		a.serverError(w, err)
+		return
+	}
+	a.render(w, "user-suggestions", usernames)
+}
+
+// removeListMember stops sharing the list with a user.
+func (a *App) removeListMember(w http.ResponseWriter, r *http.Request) {
+	list, ok := a.loadList(w, r, roleOwner)
+	if !ok {
+		return
+	}
+	userID, err := strconv.Atoi(r.PathValue("userID"))
+	if err != nil {
+		http.Error(w, "bad user id", http.StatusBadRequest)
+		return
+	}
+	if err := a.store.RemoveListMember(r.Context(), list.ID, userID); err != nil {
+		a.serverError(w, err)
+		return
+	}
+	http.Redirect(w, r, fmt.Sprintf("/lists/%d", list.ID), http.StatusSeeOther)
+}
+
+// navData feeds the shared top navigation.
+type navData struct {
+	Active   string // "lists" or "libraries"
+	Username string
+	Initial  string // first letter of the username, for the avatar
+}
+
+// newNav is exposed to templates as "nav".
+func newNav(active, username string) navData {
+	initial, _ := utf8.DecodeRuneInString(username)
+	return navData{Active: active, Username: username, Initial: strings.ToUpper(string(initial))}
+}
+
+// plexThumb serves a synced movie's poster through the app, so the Plex token
+// stays on the server. The path comes from our own database, never from the
+// request.
+func (a *App) plexThumb(w http.ResponseWriter, r *http.Request) {
+	if a.plex == nil {
+		http.NotFound(w, r)
+		return
+	}
+	thumb, ok, err := a.store.PlexThumbPath(r.Context(), r.PathValue("ratingKey"))
+	if err != nil {
+		a.serverError(w, err)
+		return
+	}
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	body, contentType, err := a.plex.Image(r.Context(), thumb)
+	if err != nil {
+		a.serverError(w, err)
+		return
+	}
+	defer body.Close()
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Cache-Control", "private, max-age=86400")
+	if _, err := io.Copy(w, body); err != nil {
+		log.Printf("plex thumb copy %s: %v", thumb, err)
+	}
 }
 
 // --- helpers ---
-
-func (a *App) boardData(r *http.Request) (pageData, error) {
-	user := currentUser(r)
-	theater := currentTheater(r)
-	isMember := false
-	if user.ID != 0 {
-		ok, err := a.store.IsMember(r.Context(), theater.ID, user.ID)
-		if err != nil {
-			return pageData{}, err
-		}
-		isMember = ok
-	}
-	movies, err := a.store.ListMovies(r.Context(), theater.ID, user.ID)
-	if err != nil {
-		return pageData{}, err
-	}
-	watched, err := a.store.ListWatched(r.Context(), theater.ID)
-	if err != nil {
-		return pageData{}, err
-	}
-	// Carry an invite code (if the visitor arrived via one) into the sign-in
-	// link so authenticating from the read-only view still joins the theater.
-	loginURL := "/login"
-	if invite := strings.TrimSpace(r.URL.Query().Get("invite")); invite != "" {
-		loginURL = "/login?invite=" + url.QueryEscape(invite)
-	}
-	return pageData{
-		LoggedIn:    user.ID != 0,
-		IsMember:    isMember,
-		Username:    user.Username,
-		TheaterID:   theater.ID,
-		TheaterName: theater.Name,
-		LoginURL:    loginURL,
-		Movies:      movies,
-		Watched:     watched,
-	}, nil
-}
-
-func (a *App) renderBoard(w http.ResponseWriter, r *http.Request) {
-	data, err := a.boardData(r)
-	if err != nil {
-		a.serverError(w, err)
-		return
-	}
-	a.render(w, "movie-board", data)
-}
 
 func (a *App) render(w http.ResponseWriter, name string, data any) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")

@@ -1,0 +1,300 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Movie Night — {{.List.Name}}</title>
+  <script src="https://unpkg.com/htmx.org@2.0.4"></script>
+  {{template "style"}}
+</head>
+<body>
+  {{template "nav" (nav "lists" .Username)}}
+  <main>
+    <a class="crumb" href="/lists">← All lists</a>
+    <div class="page-head" style="margin-top: 0">
+      <div>
+        <h1>{{.List.Name}}</h1>
+        <p class="muted sub">
+          <span>by {{.List.OwnerName}}</span>
+          <span class="chip">{{if .List.IsPublic}}Public{{else}}Private{{end}}</span>
+          <span class="chip">{{.List.Count}} {{if eq .List.Count 1}}title{{else}}titles{{end}}</span>
+          {{if not .IsOwner}}<span class="chip accent">{{if .CanEdit}}You can edit{{else}}View only{{end}}</span>{{end}}
+        </p>
+      </div>
+      {{if .CanEdit}}
+      <div class="page-actions">
+        {{if .List.Count}}
+        <button type="button" onclick="document.getElementById('copy-list').showModal()">Copy to library…</button>
+        {{end}}
+        {{if .IsOwner}}
+        <button type="button" onclick="document.getElementById('list-settings').showModal()">⚙ List settings</button>
+        {{end}}
+      </div>
+      {{end}}
+    </div>
+
+    {{if .Notice}}<p class="muted" role="status">{{.Notice}}</p>{{end}}
+
+    {{if .CanEdit}}
+    {{template "add-title" (addTitle (printf "/lists/%d" .List.ID) "Add to this list" false)}}
+    {{end}}
+
+    {{if .List.Count}}
+    <form class="toolbar list-view" method="get" action="/lists/{{.List.ID}}">
+      {{if .Libraries}}
+      <select name="missing" aria-label="Filter titles" onchange="this.form.requestSubmit()">
+        <option value="">All titles</option>
+        <option value="any"{{if eq .Missing "any"}} selected{{end}}>Not in any library</option>
+        {{range .Libraries}}
+        <option value="{{.ID}}"{{if eq (print .ID) $.Missing}} selected{{end}}>Not in {{.Name}}</option>
+        {{end}}
+      </select>
+      {{end}}
+      <select name="sort" aria-label="Sort titles" onchange="this.form.requestSubmit()">
+        <option value="">Sort: date added</option>
+        <option value="name"{{if eq .Sort "name"}} selected{{end}}>Sort: name, A to Z</option>
+        <option value="name-desc"{{if eq .Sort "name-desc"}} selected{{end}}>Sort: name, Z to A</option>
+        <option value="year"{{if eq .Sort "year"}} selected{{end}}>Sort: year, oldest first</option>
+        <option value="year-desc"{{if eq .Sort "year-desc"}} selected{{end}}>Sort: year, newest first</option>
+      </select>
+      <input type="text" name="q" value="{{.Query}}" placeholder="Search this list…" maxlength="200"
+             autocomplete="off" aria-label="Search this list"
+             hx-get="/lists/{{.List.ID}}" hx-include="closest form" hx-trigger="input changed delay:250ms" hx-sync="this:replace"
+             hx-target="#list-results" hx-select="#list-results" hx-swap="outerHTML" hx-replace-url="true">
+    </form>
+    {{end}}
+
+    <div id="list-results">
+    {{if .Items}}
+    <div class="card flush">
+      <ul class="items">
+        {{range .Items}}
+        {{$itemID := .ID}}
+        <li class="list-item{{if .Comments}} has-comments{{end}}">
+          <div class="item-main">
+            {{if .Poster}}
+            <img class="poster" src="{{.Poster}}" alt="" loading="lazy">
+            {{else}}
+            <div class="poster">🎬</div>
+            {{end}}
+            <div class="item-info">
+              <div class="item-head">
+                <div class="item-heading">
+                  <span class="item-title">{{.Title}}{{if .Year}} <span class="year">({{.Year}})</span>{{end}}</span>
+                  {{if eq .MediaType "series"}}<span class="chip">TV show</span>{{end}}
+                  {{range .InLibraries}}<span class="chip ok">In {{.}}</span>{{end}}
+                  {{if and $.Libraries (not .InLibraries)}}<span class="chip warn">Not in any library</span>{{end}}
+                </div>
+                <div class="item-actions">
+                  <button type="button" class="sm" title="Add a comment on this title"
+                          onclick="document.getElementById('comment-modal-{{$itemID}}').showModal()">+ Comment</button>
+                  {{if $.CanEdit}}
+                  <form method="post" data-keep-scroll action="/lists/{{$.List.ID}}/items/{{$itemID}}/delete{{$.ViewQuery}}"
+                        data-confirm="Remove “{{.Title}}” from this list?">
+                    <button type="submit" class="sm danger">Remove</button>
+                  </form>
+                  {{end}}
+                </div>
+              </div>
+              {{if or .Rated .Runtime .ImdbRating}}
+              <div class="chip-row">
+                {{if .Rated}}<span class="chip">{{.Rated}}</span>{{end}}
+                {{if .Runtime}}<span class="chip">{{.Runtime}}</span>{{end}}
+                {{if .ImdbRating}}<span class="chip accent">★ {{.ImdbRating}}</span>{{end}}
+              </div>
+              {{end}}
+              {{if .Genre}}<div class="detail">{{.Genre}}</div>{{end}}
+              {{if .Director}}<div class="detail">Directed by {{.Director}}</div>{{end}}
+              {{if .Plot}}<p class="clamp list-plot">{{.Plot}}</p>{{end}}
+              <div class="detail">Added {{if .AddedBy}}by {{.AddedBy}} on {{end}}{{.CreatedAt.Format "Jan 2, 2006"}}</div>
+              {{template "reactions" .Reactions}}
+              {{if .ImdbID}}<a class="imdb-link" href="https://www.imdb.com/title/{{.ImdbID}}/" target="_blank" rel="noopener">View on IMDb ↗</a>{{end}}
+            </div>
+          </div>
+
+          {{if .Comments}}
+          <div class="comments">
+            {{range .Comments}}
+            <div class="comment">
+              <div class="comment-head">
+                <strong>{{.Username}}</strong>
+                <span class="muted">{{.CreatedAt.Format "Jan 2, 2006"}}</span>
+                {{if eq .UserID $.UserID}}
+                <div class="comment-actions">
+                  <button type="button" class="text" onclick="document.getElementById('comment-edit-{{.ID}}').showModal()">Edit</button>
+                  <form method="post" data-keep-scroll action="/lists/{{$.List.ID}}/comments/{{.ID}}/delete{{$.ViewQuery}}"
+                        data-confirm="Delete this comment?">
+                    <button type="submit" class="text danger">Delete</button>
+                  </form>
+                </div>
+                {{end}}
+              </div>
+              <p class="clamp">{{.Body}}</p>
+              {{if eq .UserID $.UserID}}
+              <dialog id="comment-edit-{{.ID}}" class="modal" onclick="if (event.target === this) this.close()">
+                <div class="modal-body">
+                  <h3>Edit your comment</h3>
+                  <form class="stack" method="post" data-keep-scroll action="/lists/{{$.List.ID}}/comments/{{.ID}}/update{{$.ViewQuery}}" style="margin-top: 1rem">
+                    <textarea name="body" maxlength="500" required aria-label="Comment">{{.Body}}</textarea>
+                    <div class="modal-actions" style="margin-top: 0">
+                      <button type="button" onclick="this.closest('dialog').close()">Cancel</button>
+                      <button type="submit" class="primary">Save</button>
+                    </div>
+                  </form>
+                </div>
+              </dialog>
+              {{end}}
+            </div>
+            {{end}}
+          </div>
+          {{end}}
+
+          <dialog id="comment-modal-{{$itemID}}" class="modal" onclick="if (event.target === this) this.close()">
+            <div class="modal-body">
+              <h3>Comment on {{.Title}}</h3>
+              <form class="stack" method="post" data-keep-scroll action="/lists/{{$.List.ID}}/items/{{$itemID}}/comments{{$.ViewQuery}}" style="margin-top: 1rem">
+                <textarea name="body" maxlength="500" required placeholder="e.g. We should get the director's cut" aria-label="Comment"></textarea>
+                <div class="modal-actions" style="margin-top: 0">
+                  <button type="button" onclick="this.closest('dialog').close()">Cancel</button>
+                  <button type="submit" class="primary">Post comment</button>
+                </div>
+              </form>
+            </div>
+          </dialog>
+        </li>
+        {{end}}
+      </ul>
+    </div>
+    {{else}}
+    <div class="empty">
+      {{if .Query}}<strong>No titles match “{{.Query}}”</strong>{{if .Missing}}The library filter is also on.{{end}}
+      {{else if .Missing}}<strong>Everything here is in {{if .MissingName}}{{.MissingName}}{{else}}a library{{end}}</strong><a href="/lists/{{.List.ID}}">Show all titles</a>
+      {{else}}<strong>This list is empty</strong>{{if .CanEdit}}Add a movie or TV show above.{{else}}Nothing has been added yet.{{end}}{{end}}
+    </div>
+    {{end}}
+    </div>
+
+    {{if and .CanEdit .List.Count}}
+    <dialog id="copy-list" class="modal" onclick="if (event.target === this) this.close()">
+      <div class="modal-body">
+        <h3>Copy this list to a library</h3>
+        {{if .CopyTargets}}
+        <p class="muted">Every title on the list is added, even if a filter is hiding it. Everyone signed in can see libraries.</p>
+        <form method="post" action="/lists/{{.List.ID}}/copy">
+          {{template "library-choices" .CopyTargets}}
+          <div class="modal-actions">
+            <button type="button" onclick="this.closest('dialog').close()">Cancel</button>
+            <button type="submit" class="primary">Copy</button>
+          </div>
+        </form>
+        {{else}}
+        <p class="muted">You need a custom library first. <a href="/libraries">Create one</a>, then come back.</p>
+        <div class="modal-actions">
+          <button type="button" onclick="this.closest('dialog').close()">Close</button>
+        </div>
+        {{end}}
+      </div>
+    </dialog>
+    {{end}}
+
+    {{if .IsOwner}}
+    <dialog id="list-settings" class="modal" onclick="if (event.target === this) this.close()">
+      <div class="modal-body">
+        <h3>List settings</h3>
+        <form class="stack" method="post" action="/lists/{{.List.ID}}/update" style="margin-top: 1rem">
+          <label class="field"><span>Name</span>
+            <input type="text" name="name" maxlength="100" required value="{{.List.Name}}"></label>
+          <label class="check"><input type="checkbox" name="public"{{if .List.IsPublic}} checked{{end}}> Public — visible to everyone signed in</label>
+          <div class="modal-actions" style="margin-top: 0">
+            <button type="button" onclick="this.closest('dialog').close()">Cancel</button>
+            <button type="submit" class="primary">Save changes</button>
+          </div>
+        </form>
+        <div class="modal-section">
+          <h3 style="font-size: 1rem">Sharing</h3>
+          <p class="muted">Viewers can read the list and comment. Editors can also add and remove titles.</p>
+          {{if .MemberError}}<div class="error" role="alert" style="margin: 0.9rem 0 0">{{.MemberError}}</div>{{end}}
+          {{if .Members}}
+          <ul class="members">
+            {{range .Members}}
+            <li class="member">
+              <span class="member-name">{{.Username}}</span>
+              <form method="post" action="/lists/{{$.List.ID}}/members">
+                <input type="hidden" name="username" value="{{.Username}}">
+                <select name="role" aria-label="Role for {{.Username}}" onchange="this.form.requestSubmit()">
+                  <option value="viewer"{{if eq .Role "viewer"}} selected{{end}}>Viewer</option>
+                  <option value="editor"{{if eq .Role "editor"}} selected{{end}}>Editor</option>
+                </select>
+              </form>
+              <form method="post" action="/lists/{{$.List.ID}}/members/{{.UserID}}/delete"
+                    data-confirm="Stop sharing this list with {{.Username}}?">
+                <button type="submit" class="text danger">Remove</button>
+              </form>
+            </li>
+            {{end}}
+          </ul>
+          {{end}}
+          <form class="form-row" method="post" action="/lists/{{.List.ID}}/members" style="margin-top: 0.9rem">
+            <label class="field"><span>Share with</span>
+              <input type="text" name="username" maxlength="50" required placeholder="Username" autocomplete="off"
+                     list="user-suggestions" hx-get="/lists/{{.List.ID}}/member-candidates"
+                     hx-trigger="input changed delay:200ms" hx-target="#user-suggestions" hx-swap="innerHTML" hx-sync="this:replace">
+              <datalist id="user-suggestions"></datalist></label>
+            <label class="field" style="flex: 0 0 7.5rem; min-width: 7.5rem"><span>Role</span>
+              <select name="role"><option value="viewer">Viewer</option><option value="editor">Editor</option></select></label>
+            <button type="submit">Share</button>
+          </form>
+        </div>
+        <div class="modal-section">
+          <h3 style="font-size: 1rem">Delete this list</h3>
+          <p class="muted">This permanently removes the list and everything in it.</p>
+          <form method="post" action="/lists/{{.List.ID}}/delete" style="margin-top: 0.9rem"
+                data-confirm="Delete “{{.List.Name}}”? This can't be undone.">
+            <button type="submit" class="danger">Delete list</button>
+          </form>
+        </div>
+      </div>
+    </dialog>
+    {{end}}
+  </main>
+  {{template "confirm"}}
+  {{if .MemberError}}
+  <script>document.getElementById('list-settings').showModal();</script>
+  {{end}}
+  <script>
+    // Close an open reaction picker when clicking anywhere else.
+    document.addEventListener("click", function (e) {
+      document.querySelectorAll(".react-picker[open]").forEach(function (picker) {
+        if (!picker.contains(e.target)) picker.open = false;
+      });
+    });
+
+    // Commenting and removing reload the page, so come back to the same spot.
+    (function () {
+      var key = "scroll:" + location.pathname;
+      // On window, so it runs after the confirm prompt has had its say.
+      window.addEventListener("submit", function (e) {
+        if (!e.defaultPrevented && e.target.matches("[data-keep-scroll]")) {
+          sessionStorage.setItem(key, window.scrollY);
+        }
+      });
+      var saved = sessionStorage.getItem(key);
+      if (saved !== null) {
+        sessionStorage.removeItem(key);
+        window.scrollTo(0, Number(saved));
+      }
+    })();
+
+    // Comments and descriptions are clamped to three lines. Highlighting any part
+    // of one shows all of it, and it collapses again once the selection moves on.
+    document.addEventListener("selectionchange", function () {
+      var sel = window.getSelection();
+      document.querySelectorAll(".clamp").forEach(function (el) {
+        var selected = !!sel && !sel.isCollapsed && sel.containsNode(el, true);
+        el.classList.toggle("expanded", selected);
+      });
+    });
+  </script>
+</body>
+</html>
+{{define "user-suggestions"}}{{range .}}<option value="{{.}}"></option>{{end}}{{end}}

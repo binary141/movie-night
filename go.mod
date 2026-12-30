@@ -1,9 +1,8 @@
 module movie-night
 
-go 1.25.1
+go 1.27.5
 
 require (
-	github.com/coder/websocket v1.8.15
 	github.com/jackc/pgx/v5 v5.10.0
 	golang.org/x/crypto v0.54.0
 )

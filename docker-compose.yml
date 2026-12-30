@@ -25,6 +25,9 @@ services:
     env_file:
       - path: .env
         required: false
+    # Lets the container reach a Plex server running on the host (PLEX_URL=http://host.docker.internal:32400).
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     depends_on:
       db:
         condition: service_healthy

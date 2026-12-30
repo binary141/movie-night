@@ -6,6 +6,7 @@ import (
 	"html/template"
 	"io/fs"
 	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"strings"
@@ -22,6 +23,7 @@ var staticFS embed.FS
 
 func main() {
 	loadDotEnv(".env")
+	setupLogging(os.Getenv("LOG_LEVEL"))
 
 	dbURL := os.Getenv("DATABASE_URL")
 	if dbURL == "" {
@@ -32,7 +34,7 @@ func main() {
 		port = "3411"
 	}
 
-	tmpl := template.Must(template.ParseFS(templateFS, "templates/*.html"))
+	tmpl := parseTemplates()
 
 	pool := mustConnect(dbURL)
 	defer pool.Close()
@@ -42,7 +44,24 @@ func main() {
 		log.Print("OMDB_API_KEY not set — movie search disabled, manual titles still work")
 	}
 
-	app := &App{store: &Store{pool: pool}, tmpl: tmpl, omdb: omdb, hub: NewHub()}
+	plex := NewPlex(os.Getenv("PLEX_URL"), os.Getenv("PLEX_TOKEN"))
+	if plex == nil {
+		log.Print("PLEX_URL or PLEX_TOKEN not set — Plex syncing is off")
+	}
+
+	store := &Store{pool: pool}
+	if plex != nil {
+		if err := store.EnsurePlexLibrary(context.Background()); err != nil {
+			log.Fatalf("unable to create the Plex library: %v", err)
+		}
+	}
+
+	registrationCode := os.Getenv("REGISTRATION_CODE")
+	if registrationCode == "" {
+		log.Print("REGISTRATION_CODE not set — anyone who can reach the app can create an account")
+	}
+
+	app := &App{store: store, tmpl: tmpl, omdb: omdb, plex: plex, registrationCode: registrationCode}
 
 	static, err := fs.Sub(staticFS, "static")
 	if err != nil {
@@ -62,28 +81,44 @@ func main() {
 	mux.HandleFunc("POST /login", app.login)
 	mux.HandleFunc("POST /register", app.register)
 	mux.HandleFunc("POST /logout", app.logout)
-	mux.HandleFunc("GET /invite/{code}", app.invite)
 	mux.Handle("GET /{$}", app.requireUser(app.rootRedirect))
-	mux.Handle("GET /theaters", app.requireUser(app.theatersPage))
-	mux.Handle("POST /theaters", app.requireUser(app.createTheater))
-	mux.Handle("POST /theaters/join", app.requireUser(app.joinTheater))
-	mux.HandleFunc("GET /ws", app.serveWS)
-	// The board itself is viewable by anyone with the link or theater id,
-	// including logged-out visitors; mutating actions below still require
-	// membership.
-	mux.Handle("GET /t/{theaterID}/", app.optionalUser(app.loadTheater(app.index)))
-	mux.Handle("GET /t/{theaterID}/search", app.requireUser(app.requireTheaterMember(app.search)))
-	mux.Handle("GET /t/{theaterID}/board", app.optionalUser(app.loadTheater(app.board)))
-	mux.Handle("GET /t/{theaterID}/overview", app.requireUser(app.requireTheaterMember(app.theaterOverview)))
-	mux.Handle("POST /t/{theaterID}/delete", app.requireUser(app.requireTheaterMember(app.deleteTheater)))
-	mux.Handle("POST /t/{theaterID}/members/{userID}/remove", app.requireUser(app.requireTheaterMember(app.removeMember)))
-	mux.Handle("POST /t/{theaterID}/movies", app.requireUser(app.requireTheaterMember(app.addMovie)))
-	mux.Handle("POST /t/{theaterID}/vote/{id}", app.requireUser(app.requireTheaterMember(app.vote)))
-	mux.Handle("POST /t/{theaterID}/movies/{id}/delete", app.requireUser(app.requireTheaterMember(app.deleteMovie)))
-	mux.Handle("POST /t/{theaterID}/watched/{id}", app.requireUser(app.requireTheaterMember(app.markWatched)))
+	mux.Handle("GET /libraries", app.requireUser(app.librariesPage))
+	mux.Handle("POST /libraries", app.requireUser(app.createLibrary))
+	mux.Handle("GET /libraries/{id}", app.requireUser(app.libraryPage))
+	mux.Handle("POST /libraries/{id}/delete", app.requireUser(app.deleteLibrary))
+	mux.Handle("POST /libraries/{id}/sync", app.requireUser(app.syncLibrary))
+	mux.Handle("POST /libraries/{id}/sections", app.requireUser(app.setLibrarySections))
+	mux.Handle("GET /libraries/{id}/search", app.requireUser(app.librarySearch))
+	mux.Handle("POST /libraries/{id}/items", app.requireUser(app.addLibraryItem))
+	mux.Handle("POST /libraries/{id}/items/{itemID}/delete", app.requireUser(app.deleteLibraryItem))
+	mux.Handle("POST /libraries/{id}/csv", app.requireUser(app.importLibraryCSV))
+	mux.Handle("POST /libraries/{id}/copy", app.requireUser(app.copyLibraryItems))
+	mux.Handle("GET /plex/thumb/{ratingKey}", app.requireUser(app.plexThumb))
+	mux.Handle("GET /lists", app.requireUser(app.listsPage))
+	mux.Handle("POST /lists", app.requireUser(app.createList))
+	mux.Handle("GET /lists/{id}", app.requireUser(app.listPage))
+	mux.Handle("POST /lists/{id}/update", app.requireUser(app.updateList))
+	mux.Handle("POST /lists/{id}/delete", app.requireUser(app.deleteList))
+	mux.Handle("GET /lists/{id}/member-candidates", app.requireUser(app.listMemberCandidates))
+	mux.Handle("POST /lists/{id}/members", app.requireUser(app.setListMember))
+	mux.Handle("POST /lists/{id}/members/{userID}/delete", app.requireUser(app.removeListMember))
+	mux.Handle("POST /lists/{id}/items/{itemID}/reactions", app.requireUser(app.toggleReaction))
+	mux.Handle("POST /lists/{id}/copy", app.requireUser(app.copyList))
+	mux.Handle("GET /lists/{id}/search", app.requireUser(app.listSearch))
+	mux.Handle("POST /lists/{id}/items", app.requireUser(app.addListItem))
+	mux.Handle("POST /lists/{id}/items/{itemID}/delete", app.requireUser(app.deleteListItem))
+	mux.Handle("POST /lists/{id}/items/{itemID}/comments", app.requireUser(app.addListComment))
+	mux.Handle("POST /lists/{id}/comments/{commentID}/update", app.requireUser(app.updateListComment))
+	mux.Handle("POST /lists/{id}/comments/{commentID}/delete", app.requireUser(app.deleteListComment))
 
 	log.Printf("movie-night listening on :%s", port)
 	log.Fatal(http.ListenAndServe(":"+port, mux))
+}
+
+// parseTemplates loads the embedded templates and the functions they use.
+func parseTemplates() *template.Template {
+	funcs := template.FuncMap{"nav": newNav, "addTitle": newAddTitle, "removeItem": newRemoveItem}
+	return template.Must(template.New("").Funcs(funcs).ParseFS(templateFS, "templates/*.html"))
 }
 
 // loadDotEnv reads KEY=VALUE lines from a .env file into the environment.
@@ -135,4 +170,19 @@ func mustConnect(url string) *pgxpool.Pool {
 	}
 	log.Fatalf("could not connect to database: %v", err)
 	return nil
+}
+
+// setupLogging makes slog the default logger at the given level (debug, info,
+// warn or error; empty means info). The standard log package is routed through
+// it too, so existing log.Printf calls appear as info.
+func setupLogging(levelName string) {
+	var level slog.Level
+	var badLevel bool
+	if levelName != "" && level.UnmarshalText([]byte(levelName)) != nil {
+		level, badLevel = slog.LevelInfo, true
+	}
+	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level})))
+	if badLevel {
+		slog.Warn("unknown LOG_LEVEL, using info", "value", levelName)
+	}
 }

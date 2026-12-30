@@ -1,0 +1,92 @@
+{{/* Pieces shared by the library pages. They take the libraryData as dot. */}}
+
+{{define "library-head"}}
+<a class="crumb" href="/libraries">← All libraries</a>
+<div class="page-head" style="margin-top: 0">
+  <div>
+    <h1>{{.Library.Name}}</h1>
+    {{if not .Library.Custom}}
+    <p class="muted sub">{{if .Library.SyncedAt}}Last synced {{.Library.SyncedAt.Format "Jan 2, 2006 3:04 PM"}}{{else}}Not synced yet{{end}}</p>
+    {{end}}
+  </div>
+  <div class="page-actions">
+    {{if .CanSync}}
+    <form class="inline" method="post" action="/libraries/{{.Library.ID}}/sync">
+      <button type="submit">↻ Sync from {{.Library.Name}}</button>
+    </form>
+    {{end}}
+    {{if .CanDelete}}
+    <form class="inline" method="post" action="/libraries/{{.Library.ID}}/delete"
+          data-confirm="Delete “{{.Library.Name}}” and everything in it? This can't be undone.">
+      <button type="submit" class="danger">Delete library</button>
+    </form>
+    {{end}}
+  </div>
+</div>
+{{if .Notice}}<p class="muted" role="status" style="margin-top: 1rem">{{.Notice}}</p>{{end}}
+{{end}}
+
+{{define "library-toolbar"}}
+<div class="toolbar" style="margin-top: 1.25rem">
+  {{/* Named "show" so it isn't picked up by the add card's "type" radios. */}}
+  <form class="search" method="get" action="/libraries/{{.Library.ID}}"
+        hx-target="#library-results" hx-select="#library-results" hx-swap="outerHTML" hx-push-url="true">
+    <input type="text" name="q" value="{{.Query}}" placeholder="Filter this library…" maxlength="200"
+           autocomplete="off" aria-label="Filter this library"
+           hx-get="/libraries/{{.Library.ID}}" hx-include="closest form" hx-trigger="input changed delay:250ms" hx-sync="closest form:replace">
+    <div class="seg" role="radiogroup" aria-label="Show">
+      <label><input type="radio" name="show" value=""{{if not .Show}} checked{{end}}
+             hx-get="/libraries/{{.Library.ID}}" hx-include="closest form" hx-trigger="change" hx-sync="closest form:replace"><span>All</span></label>
+      <label><input type="radio" name="show" value="movie"{{if eq .Show "movie"}} checked{{end}}
+             hx-get="/libraries/{{.Library.ID}}" hx-include="closest form" hx-trigger="change" hx-sync="closest form:replace"><span>Movies</span></label>
+      <label><input type="radio" name="show" value="series"{{if eq .Show "series"}} checked{{end}}
+             hx-get="/libraries/{{.Library.ID}}" hx-include="closest form" hx-trigger="change" hx-sync="closest form:replace"><span>TV shows</span></label>
+    </div>
+  </form>
+  {{if .Sections}}
+  <button type="button" onclick="document.getElementById('section-filter').showModal()">Filter sections</button>
+  {{end}}
+</div>
+
+{{if .Sections}}
+<dialog id="section-filter" class="modal" onclick="if (event.target === this) this.close()">
+  <div class="modal-body">
+    <h3>Sections to include</h3>
+    <p class="muted">Unchecked sections are left out of this page. This is stored locally.</p>
+    <form method="post" action="/libraries/{{.Library.ID}}/sections">
+      <div class="section-checks">
+        {{range .Sections}}
+        <label class="section-check">
+          <input type="checkbox" name="include" value="{{.Name}}"{{if not .Excluded}} checked{{end}}> {{.Name}}
+        </label>
+        {{end}}
+      </div>
+      <div class="modal-actions">
+        <button type="button" onclick="this.closest('dialog').close()">Cancel</button>
+        <button type="submit" class="primary">Save</button>
+      </div>
+    </form>
+  </div>
+</dialog>
+{{end}}
+{{end}}
+
+{{define "section-chips"}}
+{{if .Sections}}
+<div class="chip-row">
+  {{range .Sections}}<span class="chip">{{.}}</span>{{end}}
+  {{if gt (len .Sections) 1}}<span class="chip warn">duplicate</span>{{end}}
+</div>
+{{end}}
+{{end}}
+
+{{/* Radio buttons for picking a destination library, named "to". */}}
+{{define "library-choices"}}
+<div class="section-checks">
+  {{range .}}
+  <label class="section-check">
+    <input type="radio" name="to" value="{{.ID}}" required{{if eq (len $) 1}} checked{{end}}> {{.Name}}
+  </label>
+  {{end}}
+</div>
+{{end}}

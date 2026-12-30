@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Movie Night — Libraries</title>
+  <script src="https://unpkg.com/htmx.org@2.0.4"></script>
+  {{template "style"}}
+</head>
+<body>
+  {{template "nav" (nav "libraries" .Username)}}
+  <main>
+    <div class="page-head">
+      <div>
+        <h1>Libraries</h1>
+        <p class="muted sub">What's available to watch. Titles on your lists show which of these have them.</p>
+      </div>
+      <div class="page-actions">
+        <button type="button" class="primary" onclick="document.getElementById('new-library').showModal()">+ New library</button>
+      </div>
+    </div>
+
+    {{if .Libraries}}
+    <div class="card flush">
+      <ul class="rows">
+        {{range .Libraries}}
+        <li>
+          <a class="row" href="/libraries/{{.ID}}">
+            <span class="row-title">{{.Name}}</span>
+            <span class="row-meta">
+              <span class="chip accent">{{if .Custom}}Custom{{else}}Synced{{end}}</span>
+              <span class="chip">{{.Count}} {{if eq .Count 1}}title{{else}}titles{{end}}</span>
+              <span class="row-chevron" aria-hidden="true">›</span>
+            </span>
+          </a>
+        </li>
+        {{end}}
+      </ul>
+    </div>
+    {{else}}
+    <div class="empty">
+      <strong>No libraries yet</strong>
+      Create one, or add <code>PLEX_URL</code> and <code>PLEX_TOKEN</code> to <code>.env</code> to sync from Plex.
+    </div>
+    {{end}}
+  </main>
+
+  <dialog id="new-library" class="modal" onclick="if (event.target === this) this.close()">
+    <div class="modal-body">
+      <h3>New library</h3>
+      <p class="muted">Everyone signed in can see it and add to it.</p>
+      <form class="stack" method="post" action="/libraries" style="margin-top: 1rem">
+        <label class="field"><span>Name</span>
+          <input type="text" name="name" maxlength="50" required autofocus placeholder="e.g. iTunes"></label>
+        <div class="modal-actions" style="margin-top: 0.25rem">
+          <button type="button" onclick="this.closest('dialog').close()">Cancel</button>
+          <button type="submit" class="primary">Create library</button>
+        </div>
+      </form>
+    </div>
+  </dialog>
+</body>
+</html>

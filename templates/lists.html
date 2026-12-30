@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Movie Night — Lists</title>
+  {{template "style"}}
+</head>
+<body>
+  {{template "nav" (nav "lists" .Username)}}
+  <main>
+    <div class="page-head">
+      <div>
+        <h1>Lists</h1>
+        <p class="muted sub">Your lists, plus public lists from friends.</p>
+      </div>
+      <div class="page-actions">
+        <button type="button" class="primary" onclick="document.getElementById('new-list').showModal()">+ New list</button>
+      </div>
+    </div>
+
+    {{if .Lists}}
+    <div class="card flush">
+      <ul class="rows">
+        {{range .Lists}}
+        <li>
+          <a class="row" href="/lists/{{.ID}}">
+            <span class="row-title">{{.Name}}</span>
+            <span class="row-meta">
+              {{if eq .Access "owner"}}<span class="chip accent">Yours</span>
+              {{else}}<span class="muted">by {{.OwnerName}}</span>
+                {{if eq .Access "editor"}}<span class="chip accent">Can edit</span>{{else if eq .Access "viewer"}}{{if not .IsPublic}}<span class="chip accent">Shared with you</span>{{end}}{{end}}
+              {{end}}
+              <span class="chip">{{.Count}} {{if eq .Count 1}}title{{else}}titles{{end}}</span>
+              <span class="chip">{{if .IsPublic}}Public{{else}}Private{{end}}</span>
+              <span class="row-chevron" aria-hidden="true">›</span>
+            </span>
+          </a>
+        </li>
+        {{end}}
+      </ul>
+    </div>
+    {{else}}
+    <div class="empty">
+      <strong>No lists yet</strong>
+      Create one, or ask friends to make a public list.
+    </div>
+    {{end}}
+  </main>
+
+  <dialog id="new-list" class="modal" onclick="if (event.target === this) this.close()">
+    <div class="modal-body">
+      <h3>New list</h3>
+      <form class="stack" method="post" action="/lists" style="margin-top: 1rem">
+        <label class="field"><span>Name</span>
+          <input type="text" name="name" maxlength="100" required autofocus placeholder="e.g. Friday picks"></label>
+        <label class="check"><input type="checkbox" name="public"> Public — visible to everyone signed in</label>
+        <div class="modal-actions" style="margin-top: 0.25rem">
+          <button type="button" onclick="this.closest('dialog').close()">Cancel</button>
+          <button type="submit" class="primary">Create list</button>
+        </div>
+      </form>
+    </div>
+  </dialog>
+</body>
+</html>

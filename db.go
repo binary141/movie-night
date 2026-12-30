@@ -2,14 +2,12 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -20,54 +18,6 @@ CREATE TABLE IF NOT EXISTS users (
 	password_hash TEXT NOT NULL,
 	created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
-
-CREATE TABLE IF NOT EXISTS theaters (
-	id SERIAL PRIMARY KEY,
-	name TEXT NOT NULL,
-	invite_code TEXT UNIQUE NOT NULL,
-	created_by INT NOT NULL REFERENCES users(id),
-	created_at TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-
-CREATE TABLE IF NOT EXISTS theater_members (
-	theater_id INT NOT NULL REFERENCES theaters(id) ON DELETE CASCADE,
-	user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-	joined_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-	PRIMARY KEY (theater_id, user_id)
-);
-
-CREATE TABLE IF NOT EXISTS movies (
-	id SERIAL PRIMARY KEY,
-	title TEXT NOT NULL,
-	year TEXT NOT NULL DEFAULT '',
-	poster TEXT NOT NULL DEFAULT '',
-	added_by INT NOT NULL REFERENCES users(id),
-	watched BOOLEAN NOT NULL DEFAULT false,
-	watched_at TIMESTAMPTZ,
-	created_at TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-
-ALTER TABLE movies ADD COLUMN IF NOT EXISTS year TEXT NOT NULL DEFAULT '';
-ALTER TABLE movies ADD COLUMN IF NOT EXISTS poster TEXT NOT NULL DEFAULT '';
-ALTER TABLE movies ADD COLUMN IF NOT EXISTS theater_id INT REFERENCES theaters(id) ON DELETE CASCADE;
-ALTER TABLE movies ADD COLUMN IF NOT EXISTS imdb_id TEXT NOT NULL DEFAULT '';
-ALTER TABLE movies ADD COLUMN IF NOT EXISTS rated TEXT NOT NULL DEFAULT '';
-ALTER TABLE movies ADD COLUMN IF NOT EXISTS runtime TEXT NOT NULL DEFAULT '';
-ALTER TABLE movies ADD COLUMN IF NOT EXISTS genre TEXT NOT NULL DEFAULT '';
-ALTER TABLE movies ADD COLUMN IF NOT EXISTS director TEXT NOT NULL DEFAULT '';
-ALTER TABLE movies ADD COLUMN IF NOT EXISTS plot TEXT NOT NULL DEFAULT '';
-ALTER TABLE movies ADD COLUMN IF NOT EXISTS imdb_rating TEXT NOT NULL DEFAULT '';
-
--- user_id is part of the primary key: each user has at most one active
--- vote per theater (see backfillTheaters, which upgrades the PK to
--- (user_id, theater_id) once theater_id is backfilled).
-CREATE TABLE IF NOT EXISTS votes (
-	user_id INT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-	movie_id INT NOT NULL REFERENCES movies(id) ON DELETE CASCADE,
-	created_at TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-
-ALTER TABLE votes ADD COLUMN IF NOT EXISTS theater_id INT REFERENCES theaters(id) ON DELETE CASCADE;
 
 CREATE TABLE IF NOT EXISTS search_cache (
 	query TEXT PRIMARY KEY,
@@ -86,90 +36,158 @@ CREATE TABLE IF NOT EXISTS sessions (
 	user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
 	created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- Lists are the app's only feature. Public means visible to every signed-in user.
+CREATE TABLE IF NOT EXISTS lists (
+	id SERIAL PRIMARY KEY,
+	owner_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	name TEXT NOT NULL,
+	is_public BOOLEAN NOT NULL DEFAULT false,
+	created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- People a list is shared with. The owner is lists.owner_id and has no row here.
+CREATE TABLE IF NOT EXISTS list_members (
+	list_id INT NOT NULL REFERENCES lists(id) ON DELETE CASCADE,
+	user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	role TEXT NOT NULL CHECK (role IN ('viewer', 'editor')),
+	PRIMARY KEY (list_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS list_items (
+	id SERIAL PRIMARY KEY,
+	list_id INT NOT NULL REFERENCES lists(id) ON DELETE CASCADE,
+	title TEXT NOT NULL,
+	year TEXT NOT NULL DEFAULT '',
+	poster TEXT NOT NULL DEFAULT '',
+	created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+	UNIQUE (list_id, title, year)
+);
+
+ALTER TABLE list_items ADD COLUMN IF NOT EXISTS imdb_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE list_items ADD COLUMN IF NOT EXISTS rated TEXT NOT NULL DEFAULT '';
+ALTER TABLE list_items ADD COLUMN IF NOT EXISTS runtime TEXT NOT NULL DEFAULT '';
+ALTER TABLE list_items ADD COLUMN IF NOT EXISTS genre TEXT NOT NULL DEFAULT '';
+ALTER TABLE list_items ADD COLUMN IF NOT EXISTS director TEXT NOT NULL DEFAULT '';
+ALTER TABLE list_items ADD COLUMN IF NOT EXISTS plot TEXT NOT NULL DEFAULT '';
+ALTER TABLE list_items ADD COLUMN IF NOT EXISTS imdb_rating TEXT NOT NULL DEFAULT '';
+
+-- media_type is 'movie' or 'series' (OMDb's names).
+ALTER TABLE list_items ADD COLUMN IF NOT EXISTS media_type TEXT NOT NULL DEFAULT 'movie';
+-- NULL for titles added before this was recorded, or whose adder was deleted.
+ALTER TABLE list_items ADD COLUMN IF NOT EXISTS added_by INT REFERENCES users(id) ON DELETE SET NULL;
+ALTER TABLE list_items DROP CONSTRAINT IF EXISTS list_items_list_id_title_year_key;
+CREATE UNIQUE INDEX IF NOT EXISTS list_items_list_title_year_type ON list_items (list_id, title, year, media_type);
+
+-- A library is a collection of titles people own. A 'plex' library is filled by
+-- syncing; a 'custom' one is edited by hand. All libraries are visible to
+-- every signed-in user.
+CREATE TABLE IF NOT EXISTS libraries (
+	id SERIAL PRIMARY KEY,
+	name TEXT NOT NULL,
+	kind TEXT NOT NULL CHECK (kind IN ('plex', 'custom')),
+	created_by INT REFERENCES users(id) ON DELETE SET NULL,
+	synced_at TIMESTAMPTZ,
+	created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS libraries_name ON libraries (lower(name));
+CREATE UNIQUE INDEX IF NOT EXISTS libraries_one_plex ON libraries (kind) WHERE kind = 'plex';
+
+-- external_key is the item's id on the server it was synced from, and empty for
+-- items in custom libraries. section is the server's own grouping (a Plex
+-- library section). Synced rows are replaced wholesale on each sync.
+CREATE TABLE IF NOT EXISTS library_items (
+	id SERIAL PRIMARY KEY,
+	library_id INT NOT NULL REFERENCES libraries(id) ON DELETE CASCADE,
+	external_key TEXT NOT NULL DEFAULT '',
+	section TEXT NOT NULL DEFAULT '',
+	media_type TEXT NOT NULL DEFAULT 'movie',
+	title TEXT NOT NULL,
+	year TEXT NOT NULL DEFAULT '',
+	imdb_id TEXT NOT NULL DEFAULT '',
+	content_rating TEXT NOT NULL DEFAULT '',
+	rating TEXT NOT NULL DEFAULT '',
+	runtime TEXT NOT NULL DEFAULT '',
+	genres TEXT NOT NULL DEFAULT '',
+	director TEXT NOT NULL DEFAULT '',
+	summary TEXT NOT NULL DEFAULT '',
+	thumb TEXT NOT NULL DEFAULT '',
+	poster TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS library_items_library ON library_items (library_id);
+CREATE INDEX IF NOT EXISTS library_items_imdb ON library_items (imdb_id) WHERE imdb_id <> '';
+CREATE UNIQUE INDEX IF NOT EXISTS library_items_manual ON library_items (library_id, media_type, lower(title), year) WHERE external_key = '';
+
+-- Server sections left out of search, the gallery and imports.
+CREATE TABLE IF NOT EXISTS library_excluded_sections (
+	library_id INT NOT NULL REFERENCES libraries(id) ON DELETE CASCADE,
+	section TEXT NOT NULL,
+	PRIMARY KEY (library_id, section)
+);
+
+-- One-time move of the Plex-only tables used before libraries existed.
+DO $$
+DECLARE
+	plex_id INT;
+BEGIN
+	IF to_regclass('plex_movies') IS NULL THEN
+		RETURN;
+	END IF;
+
+	ALTER TABLE plex_movies ADD COLUMN IF NOT EXISTS content_rating TEXT NOT NULL DEFAULT '';
+	ALTER TABLE plex_movies ADD COLUMN IF NOT EXISTS rating TEXT NOT NULL DEFAULT '';
+	ALTER TABLE plex_movies ADD COLUMN IF NOT EXISTS runtime TEXT NOT NULL DEFAULT '';
+	ALTER TABLE plex_movies ADD COLUMN IF NOT EXISTS genres TEXT NOT NULL DEFAULT '';
+	ALTER TABLE plex_movies ADD COLUMN IF NOT EXISTS director TEXT NOT NULL DEFAULT '';
+	ALTER TABLE plex_movies ADD COLUMN IF NOT EXISTS summary TEXT NOT NULL DEFAULT '';
+	ALTER TABLE plex_movies ADD COLUMN IF NOT EXISTS media_type TEXT NOT NULL DEFAULT 'movie';
+	ALTER TABLE plex_movies ADD COLUMN IF NOT EXISTS library TEXT NOT NULL DEFAULT '';
+	ALTER TABLE plex_movies ADD COLUMN IF NOT EXISTS thumb TEXT NOT NULL DEFAULT '';
+
+	-- Plex may never have been used, in which case there is nothing to keep.
+	IF EXISTS (SELECT 1 FROM plex_movies) THEN
+		INSERT INTO libraries (name, kind) VALUES ('Plex', 'plex') RETURNING id INTO plex_id;
+
+		INSERT INTO library_items (library_id, external_key, section, media_type, title, year, imdb_id,
+			content_rating, rating, runtime, genres, director, summary, thumb)
+		SELECT plex_id, rating_key, library, media_type, title, year, imdb_id,
+			content_rating, rating, runtime, genres, director, summary, thumb
+		FROM plex_movies;
+
+		IF to_regclass('plex_sync') IS NOT NULL THEN
+			UPDATE libraries SET synced_at = (SELECT synced_at FROM plex_sync WHERE id = 1) WHERE id = plex_id;
+		END IF;
+		IF to_regclass('plex_excluded_libraries') IS NOT NULL THEN
+			INSERT INTO library_excluded_sections (library_id, section)
+			SELECT plex_id, library FROM plex_excluded_libraries;
+		END IF;
+	END IF;
+
+	DROP TABLE plex_movies;
+	DROP TABLE IF EXISTS plex_sync;
+	DROP TABLE IF EXISTS plex_excluded_libraries;
+END $$;
+
+CREATE TABLE IF NOT EXISTS list_item_reactions (
+	list_item_id INT NOT NULL REFERENCES list_items(id) ON DELETE CASCADE,
+	user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	reaction TEXT NOT NULL,
+	created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+	PRIMARY KEY (list_item_id, user_id, reaction)
+);
+
+CREATE TABLE IF NOT EXISTS list_comments (
+	id SERIAL PRIMARY KEY,
+	list_item_id INT NOT NULL REFERENCES list_items(id) ON DELETE CASCADE,
+	user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	body TEXT NOT NULL,
+	created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
 `
 
 func migrate(ctx context.Context, pool *pgxpool.Pool) error {
-	if _, err := pool.Exec(ctx, schema); err != nil {
-		return err
-	}
-	return backfillTheaters(ctx, pool)
-}
-
-// backfillTheaters is a one-time upgrade step for installs that predate
-// theaters: it creates a "General" theater, makes every existing user a
-// member, assigns all existing movies/votes to it, and tightens
-// theater_id to NOT NULL (including widening the votes primary key to
-// (user_id, theater_id)). It no-ops on every subsequent boot once
-// votes.theater_id is already NOT NULL.
-func backfillTheaters(ctx context.Context, pool *pgxpool.Pool) error {
-	var alreadyMigrated bool
-	err := pool.QueryRow(ctx,
-		`SELECT is_nullable = 'NO' FROM information_schema.columns
-		 WHERE table_name = 'votes' AND column_name = 'theater_id'`).Scan(&alreadyMigrated)
-	if err != nil {
-		return err
-	}
-	if alreadyMigrated {
-		return nil
-	}
-
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{})
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-
-	code, err := randomCode()
-	if err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx,
-		`INSERT INTO theaters (name, invite_code, created_by)
-		 SELECT 'General', $1, (SELECT id FROM users ORDER BY id LIMIT 1)
-		 WHERE NOT EXISTS (SELECT 1 FROM theaters) AND EXISTS (SELECT 1 FROM users)`,
-		code); err != nil {
-		return err
-	}
-
-	if _, err := tx.Exec(ctx,
-		`INSERT INTO theater_members (theater_id, user_id)
-		 SELECT (SELECT id FROM theaters ORDER BY id LIMIT 1), id FROM users
-		 ON CONFLICT DO NOTHING`); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx,
-		`UPDATE movies SET theater_id = (SELECT id FROM theaters ORDER BY id LIMIT 1) WHERE theater_id IS NULL`); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx,
-		`UPDATE votes SET theater_id = (SELECT id FROM theaters ORDER BY id LIMIT 1) WHERE theater_id IS NULL`); err != nil {
-		return err
-	}
-
-	if _, err := tx.Exec(ctx, `ALTER TABLE movies ALTER COLUMN theater_id SET NOT NULL`); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, `ALTER TABLE votes ALTER COLUMN theater_id SET NOT NULL`); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, `ALTER TABLE votes DROP CONSTRAINT votes_pkey`); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, `ALTER TABLE votes ADD CONSTRAINT votes_pkey PRIMARY KEY (user_id, theater_id)`); err != nil {
-		return err
-	}
-
-	return tx.Commit(ctx)
-}
-
-// randomCode returns a short random invite code shared by theaters'
-// invite_code and used as a fallback default when none exists yet.
-func randomCode() (string, error) {
-	buf := make([]byte, 4)
-	if _, err := rand.Read(buf); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(buf), nil
+	_, err := pool.Exec(ctx, schema)
+	return err
 }
 
 type Store struct {
@@ -181,35 +199,80 @@ type User struct {
 	Username string
 }
 
-type Theater struct {
-	ID         int
-	Name       string
-	InviteCode string
-	CreatedBy  int
-}
-
-type MovieRow struct {
+// ListItem is a movie or show on a list. Details are copied from OMDb when the item is
+// added, so the list can show it without another OMDb call later.
+type ListItem struct {
 	ID         int
 	Title      string
-	ImdbID     string
+	MediaType  string
 	Year       string
 	Poster     string
+	ImdbID     string
 	Rated      string
 	Runtime    string
 	Genre      string
 	Director   string
 	Plot       string
 	ImdbRating string
-	AddedBy    string
-	Votes      int
-	VotedByMe  bool
-	AddedAt    time.Time
-	CanDelete  bool
+	CreatedAt  time.Time // when it was added to the list
+	AddedBy    string    // username of who added it, empty if unknown
+	Comments   []ListComment
+	Reactions  reactionsData
+	// InLibraries names the libraries holding this title, set by the list page.
+	InLibraries []string
 }
 
-type WatchedRow struct {
-	Title     string
-	WatchedAt time.Time
+// ListComment is a note on a list item, e.g. "we should get the director's cut".
+type ListComment struct {
+	ID        int
+	ItemID    int
+	UserID    int
+	Username  string
+	Body      string
+	CreatedAt time.Time
+}
+
+// likeEscaper escapes user text for use inside a LIKE or ILIKE pattern.
+var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+
+// titleSortKey is the SQL that alphabetizes a "title" column, ignoring a
+// leading article so "The Matrix" sorts under M.
+const titleSortKey = `regexp_replace(lower(title), '^(the|a|an)[[:space:]]+', '')`
+
+// Orders a list's titles can be shown in. The default is the order added.
+const (
+	sortAdded      = ""
+	sortName       = "name"
+	sortNameDesc   = "name-desc"
+	sortYearOldest = "year"
+	sortYearNewest = "year-desc"
+)
+
+// Roles a user can hold on a list, lowest to highest. The first two are stored
+// in list_members; roleOwner comes from lists.owner_id.
+const (
+	roleViewer = "viewer"
+	roleEditor = "editor"
+	roleOwner  = "owner"
+)
+
+type List struct {
+	ID        int
+	OwnerID   int
+	OwnerName string
+	Name      string
+	IsPublic  bool
+	Count     int // titles on the list; set by ListVisibleLists and the list page
+	// Access is the current user's role on the list: roleOwner, roleEditor,
+	// roleViewer, or empty when they have no access. Set by the list loaders.
+	Access string
+}
+
+// ListMember is a person a list is shared with.
+type ListMember struct {
+	UserID   int
+	Username string
+	Role     string
 }
 
 func (s *Store) CreateUser(ctx context.Context, username, passwordHash string) (int, error) {
@@ -245,233 +308,6 @@ func (s *Store) GetSessionUser(ctx context.Context, token string) (User, error) 
 func (s *Store) DeleteSession(ctx context.Context, token string) error {
 	_, err := s.pool.Exec(ctx, `DELETE FROM sessions WHERE token = $1`, token)
 	return err
-}
-
-func (s *Store) AddMovie(ctx context.Context, theaterID int, title, imdbID, year, poster string, details TitleSearchResult, userID int) error {
-	_, err := s.pool.Exec(ctx,
-		`INSERT INTO movies (theater_id, title, imdb_id, year, poster, rated, runtime, genre, director, plot, imdb_rating, added_by)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
-		theaterID, title, imdbID, year, poster,
-		details.Rated, details.Runtime, details.Genre, details.Director, details.Plot, details.ImdbRating,
-		userID)
-	return err
-}
-
-// ListMovies returns the pending movies for a theater. CanDelete is true when
-// currentUserID either added the movie or created the theater — the only two
-// people allowed to remove it.
-func (s *Store) ListMovies(ctx context.Context, theaterID, currentUserID int) ([]MovieRow, error) {
-	rows, err := s.pool.Query(ctx,
-		`SELECT m.id, m.title, m.imdb_id, m.year, m.poster,
-		        m.rated, m.runtime, m.genre, m.director, m.plot, m.imdb_rating, u.username,
-		        count(v.user_id) AS votes,
-		        coalesce(bool_or(v.user_id = $1), false) AS voted_by_me,
-		        m.created_at,
-		        (m.added_by = $1 OR t.created_by = $1) AS can_delete
-		 FROM movies m
-		 JOIN users u ON u.id = m.added_by
-		 JOIN theaters t ON t.id = m.theater_id
-		 LEFT JOIN votes v ON v.movie_id = m.id AND v.theater_id = m.theater_id
-		 WHERE NOT m.watched AND m.theater_id = $2
-		 GROUP BY m.id, u.username, t.created_by
-		 ORDER BY votes DESC, m.created_at ASC`, currentUserID, theaterID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var movies []MovieRow
-	for rows.Next() {
-		var m MovieRow
-		if err := rows.Scan(&m.ID, &m.Title, &m.ImdbID, &m.Year, &m.Poster,
-			&m.Rated, &m.Runtime, &m.Genre, &m.Director, &m.Plot, &m.ImdbRating,
-			&m.AddedBy, &m.Votes, &m.VotedByMe, &m.AddedAt, &m.CanDelete); err != nil {
-			return nil, err
-		}
-		movies = append(movies, m)
-	}
-	return movies, rows.Err()
-}
-
-func (s *Store) ListWatched(ctx context.Context, theaterID int) ([]WatchedRow, error) {
-	rows, err := s.pool.Query(ctx,
-		`SELECT title, watched_at FROM movies WHERE watched AND theater_id = $1 ORDER BY watched_at DESC LIMIT 10`,
-		theaterID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var watched []WatchedRow
-	for rows.Next() {
-		var w WatchedRow
-		if err := rows.Scan(&w.Title, &w.WatchedAt); err != nil {
-			return nil, err
-		}
-		watched = append(watched, w)
-	}
-	return watched, rows.Err()
-}
-
-func (s *Store) CreateTheater(ctx context.Context, name string, creatorID int) (Theater, error) {
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
-	if err != nil {
-		return Theater{}, err
-	}
-	defer tx.Rollback(ctx)
-
-	var t Theater
-	t.Name = name
-	t.CreatedBy = creatorID
-	for attempt := 0; attempt < 5; attempt++ {
-		code, err := randomCode()
-		if err != nil {
-			return Theater{}, err
-		}
-		err = tx.QueryRow(ctx,
-			`INSERT INTO theaters (name, invite_code, created_by) VALUES ($1, $2, $3) RETURNING id, invite_code`,
-			name, code, creatorID).Scan(&t.ID, &t.InviteCode)
-		if err == nil {
-			break
-		}
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
-			continue // invite code collision, try again
-		}
-		return Theater{}, err
-	}
-	if t.ID == 0 {
-		return Theater{}, errors.New("could not generate a unique invite code")
-	}
-
-	if _, err := tx.Exec(ctx,
-		`INSERT INTO theater_members (theater_id, user_id) VALUES ($1, $2)`, t.ID, creatorID); err != nil {
-		return Theater{}, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return Theater{}, err
-	}
-	return t, nil
-}
-
-func (s *Store) JoinTheaterByCode(ctx context.Context, code string, userID int) (Theater, error) {
-	var t Theater
-	err := s.pool.QueryRow(ctx,
-		`SELECT id, name, invite_code FROM theaters WHERE invite_code = $1`, code).
-		Scan(&t.ID, &t.Name, &t.InviteCode)
-	if err != nil {
-		return Theater{}, err
-	}
-	_, err = s.pool.Exec(ctx,
-		`INSERT INTO theater_members (theater_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
-		t.ID, userID)
-	if err != nil {
-		return Theater{}, err
-	}
-	return t, nil
-}
-
-// GetTheaterByCode resolves an invite code to its theater without joining
-// anyone — used to send a logged-out visitor to the read-only board.
-func (s *Store) GetTheaterByCode(ctx context.Context, code string) (Theater, error) {
-	var t Theater
-	err := s.pool.QueryRow(ctx,
-		`SELECT id, name, invite_code, created_by FROM theaters WHERE invite_code = $1`, code).
-		Scan(&t.ID, &t.Name, &t.InviteCode, &t.CreatedBy)
-	return t, err
-}
-
-func (s *Store) ListUserTheaters(ctx context.Context, userID int) ([]Theater, error) {
-	rows, err := s.pool.Query(ctx,
-		`SELECT t.id, t.name, t.invite_code FROM theaters t
-		 JOIN theater_members tm ON tm.theater_id = t.id
-		 WHERE tm.user_id = $1
-		 ORDER BY t.name`, userID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var theaters []Theater
-	for rows.Next() {
-		var t Theater
-		if err := rows.Scan(&t.ID, &t.Name, &t.InviteCode); err != nil {
-			return nil, err
-		}
-		theaters = append(theaters, t)
-	}
-	return theaters, rows.Err()
-}
-
-type MemberRow struct {
-	UserID   int
-	Username string
-	JoinedAt time.Time
-}
-
-func (s *Store) ListMembers(ctx context.Context, theaterID int) ([]MemberRow, error) {
-	rows, err := s.pool.Query(ctx,
-		`SELECT u.id, u.username, tm.joined_at FROM theater_members tm
-		 JOIN users u ON u.id = tm.user_id
-		 WHERE tm.theater_id = $1
-		 ORDER BY tm.joined_at ASC`, theaterID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var members []MemberRow
-	for rows.Next() {
-		var m MemberRow
-		if err := rows.Scan(&m.UserID, &m.Username, &m.JoinedAt); err != nil {
-			return nil, err
-		}
-		members = append(members, m)
-	}
-	return members, rows.Err()
-}
-
-func (s *Store) IsMember(ctx context.Context, theaterID, userID int) (bool, error) {
-	var ok bool
-	err := s.pool.QueryRow(ctx,
-		`SELECT EXISTS (SELECT 1 FROM theater_members WHERE theater_id = $1 AND user_id = $2)`,
-		theaterID, userID).Scan(&ok)
-	return ok, err
-}
-
-func (s *Store) GetTheater(ctx context.Context, theaterID int) (Theater, error) {
-	var t Theater
-	err := s.pool.QueryRow(ctx,
-		`SELECT id, name, invite_code, created_by FROM theaters WHERE id = $1`, theaterID).
-		Scan(&t.ID, &t.Name, &t.InviteCode, &t.CreatedBy)
-	return t, err
-}
-
-// DeleteTheater removes the theater and cascades to its members, movies,
-// and votes.
-func (s *Store) DeleteTheater(ctx context.Context, theaterID int) error {
-	_, err := s.pool.Exec(ctx, `DELETE FROM theaters WHERE id = $1`, theaterID)
-	return err
-}
-
-// RemoveMember drops a user from a theater and clears their vote there, so
-// they no longer count toward any pending movie's tally.
-func (s *Store) RemoveMember(ctx context.Context, theaterID, userID int) error {
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-
-	if _, err := tx.Exec(ctx,
-		`DELETE FROM votes WHERE theater_id = $1 AND user_id = $2`, theaterID, userID); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx,
-		`DELETE FROM theater_members WHERE theater_id = $1 AND user_id = $2`, theaterID, userID); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
 }
 
 // GetCachedSearch returns cached OMDb results for a normalized query.
@@ -530,65 +366,262 @@ func (s *Store) CacheTitle(ctx context.Context, key string, result TitleSearchRe
 	return err
 }
 
-// ToggleVote removes the user's vote if it is already on this movie,
-// otherwise moves their single vote (within this theater) to it. The
-// primary key on votes (user_id, theater_id) guarantees one vote per user
-// per theater no matter what.
-func (s *Store) ToggleVote(ctx context.Context, theaterID, userID, movieID int) error {
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-
-	tag, err := tx.Exec(ctx,
-		`DELETE FROM votes WHERE user_id = $1 AND movie_id = $2 AND theater_id = $3`, userID, movieID, theaterID)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() == 0 {
-		_, err = tx.Exec(ctx,
-			`INSERT INTO votes (user_id, movie_id, theater_id)
-			 SELECT $1, $2, $3 WHERE EXISTS (SELECT 1 FROM movies WHERE id = $2 AND theater_id = $3 AND NOT watched)
-			 ON CONFLICT (user_id, theater_id) DO UPDATE SET movie_id = EXCLUDED.movie_id, created_at = now()`,
-			userID, movieID, theaterID)
-		if err != nil {
-			return err
-		}
-	}
-	return tx.Commit(ctx)
+func (s *Store) CreateList(ctx context.Context, ownerID int, name string, isPublic bool) (int, error) {
+	var id int
+	err := s.pool.QueryRow(ctx,
+		`INSERT INTO lists (owner_id, name, is_public) VALUES ($1, $2, $3) RETURNING id`,
+		ownerID, name, isPublic).Scan(&id)
+	return id, err
 }
 
-// DeleteMovie removes a pending movie, cascading to its votes. It only
-// deletes when the caller added the movie or created the theater (isOwner),
-// reporting back whether a row actually matched so the handler can tell
-// "not allowed" apart from other failures.
-func (s *Store) DeleteMovie(ctx context.Context, theaterID, movieID, userID int, isOwner bool) (bool, error) {
+// ListVisibleLists returns the lists the user owns, then those shared with
+// them, then public lists from everyone else.
+func (s *Store) ListVisibleLists(ctx context.Context, userID int) ([]List, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT l.id, l.owner_id, u.username, l.name, l.is_public,
+		        CASE WHEN l.owner_id = $1 THEN $2 ELSE COALESCE(m.role, '') END,
+		        (SELECT count(*) FROM list_items i WHERE i.list_id = l.id)
+		 FROM lists l
+		 JOIN users u ON u.id = l.owner_id
+		 LEFT JOIN list_members m ON m.list_id = l.id AND m.user_id = $1
+		 WHERE l.id IN (
+		     SELECT id FROM lists WHERE owner_id = $1
+		     UNION SELECT id FROM lists WHERE is_public
+		     UNION SELECT list_id FROM list_members WHERE user_id = $1)
+		 ORDER BY (l.owner_id = $1) DESC, (m.role IS NOT NULL) DESC, l.name, l.id`,
+		userID, roleOwner)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var lists []List
+	for rows.Next() {
+		var l List
+		if err := rows.Scan(&l.ID, &l.OwnerID, &l.OwnerName, &l.Name, &l.IsPublic, &l.Access, &l.Count); err != nil {
+			return nil, err
+		}
+		lists = append(lists, l)
+	}
+	return lists, rows.Err()
+}
+
+func (s *Store) GetList(ctx context.Context, listID int) (List, error) {
+	var l List
+	err := s.pool.QueryRow(ctx,
+		`SELECT l.id, l.owner_id, u.username, l.name, l.is_public FROM lists l
+		 JOIN users u ON u.id = l.owner_id
+		 WHERE l.id = $1`, listID).
+		Scan(&l.ID, &l.OwnerID, &l.OwnerName, &l.Name, &l.IsPublic)
+	return l, err
+}
+
+func (s *Store) UpdateList(ctx context.Context, listID int, name string, isPublic bool) error {
+	_, err := s.pool.Exec(ctx,
+		`UPDATE lists SET name = $2, is_public = $3 WHERE id = $1`, listID, name, isPublic)
+	return err
+}
+
+// DeleteList removes the list and its items.
+func (s *Store) DeleteList(ctx context.Context, listID int) error {
+	_, err := s.pool.Exec(ctx, `DELETE FROM lists WHERE id = $1`, listID)
+	return err
+}
+
+// ListListItems returns the list's titles in the given order, one of the sort
+// constants. Titles with no year go last when sorting by year.
+func (s *Store) ListListItems(ctx context.Context, listID int, order string) ([]ListItem, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT id, title, year, poster, media_type, imdb_id, rated, runtime, genre, director, plot, imdb_rating, created_at,
+		        COALESCE((SELECT username FROM users WHERE users.id = list_items.added_by), '')
+		 FROM list_items
+		 WHERE list_id = $1
+		 ORDER BY
+		   CASE WHEN $2::text = $3::text THEN NULLIF(year, '') END ASC NULLS LAST,
+		   CASE WHEN $2::text = $4::text THEN NULLIF(year, '') END DESC NULLS LAST,
+		   CASE WHEN $2::text = $5::text THEN `+titleSortKey+` END DESC,
+		   CASE WHEN $2::text <> '' THEN `+titleSortKey+` END,
+		   created_at, id`, listID, order, sortYearOldest, sortYearNewest, sortNameDesc)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var items []ListItem
+	for rows.Next() {
+		var m ListItem
+		if err := rows.Scan(&m.ID, &m.Title, &m.Year, &m.Poster, &m.MediaType, &m.ImdbID, &m.Rated, &m.Runtime,
+			&m.Genre, &m.Director, &m.Plot, &m.ImdbRating, &m.CreatedAt, &m.AddedBy); err != nil {
+			return nil, err
+		}
+		items = append(items, m)
+	}
+	return items, rows.Err()
+}
+
+// AddListItem adds a movie to the list; adding one that is already there is a
+// no-op, so the first person to add it stays credited.
+func (s *Store) AddListItem(ctx context.Context, listID, userID int, title, year, poster, mediaType string, details TitleSearchResult) error {
+	_, err := s.pool.Exec(ctx,
+		`INSERT INTO list_items (list_id, title, year, poster, media_type, imdb_id, rated, runtime, genre, director, plot, imdb_rating, added_by)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+		 ON CONFLICT (list_id, title, year, media_type) DO NOTHING`,
+		listID, title, year, poster, mediaType,
+		details.ImdbID, details.Rated, details.Runtime, details.Genre, details.Director, details.Plot, details.ImdbRating, userID)
+	return err
+}
+
+func (s *Store) DeleteListItem(ctx context.Context, listID, itemID int) error {
+	_, err := s.pool.Exec(ctx,
+		`DELETE FROM list_items WHERE id = $1 AND list_id = $2`, itemID, listID)
+	return err
+}
+
+// ListListComments returns every comment on the list, oldest first. The handler
+// groups them under their items.
+func (s *Store) ListListComments(ctx context.Context, listID int) ([]ListComment, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT c.id, c.list_item_id, c.user_id, u.username, c.body, c.created_at
+		 FROM list_comments c
+		 JOIN list_items i ON i.id = c.list_item_id
+		 JOIN users u ON u.id = c.user_id
+		 WHERE i.list_id = $1
+		 ORDER BY c.created_at, c.id`, listID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var comments []ListComment
+	for rows.Next() {
+		var c ListComment
+		if err := rows.Scan(&c.ID, &c.ItemID, &c.UserID, &c.Username, &c.Body, &c.CreatedAt); err != nil {
+			return nil, err
+		}
+		comments = append(comments, c)
+	}
+	return comments, rows.Err()
+}
+
+// AddListComment reports false when the item isn't on this list.
+func (s *Store) AddListComment(ctx context.Context, listID, itemID, userID int, body string) (bool, error) {
 	tag, err := s.pool.Exec(ctx,
-		`DELETE FROM movies WHERE id = $1 AND theater_id = $2 AND (added_by = $3 OR $4)`,
-		movieID, theaterID, userID, isOwner)
+		`INSERT INTO list_comments (list_item_id, user_id, body)
+		 SELECT i.id, $3::int, $4::text FROM list_items i WHERE i.id = $2 AND i.list_id = $1`,
+		listID, itemID, userID, body)
 	if err != nil {
 		return false, err
 	}
 	return tag.RowsAffected() > 0, nil
 }
 
-// MarkWatched flags the movie and clears this theater's votes to start the
-// next round.
-func (s *Store) MarkWatched(ctx context.Context, theaterID, movieID int) error {
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+// UpdateListComment changes the body of a comment only when userID wrote it, on
+// this list. Reports false when there was no such comment to update.
+func (s *Store) UpdateListComment(ctx context.Context, listID, commentID, userID int, body string) (bool, error) {
+	tag, err := s.pool.Exec(ctx,
+		`UPDATE list_comments c SET body = $4
+		 FROM list_items i
+		 WHERE c.id = $2 AND c.list_item_id = i.id AND i.list_id = $1 AND c.user_id = $3`,
+		listID, commentID, userID, body)
 	if err != nil {
-		return err
+		return false, err
 	}
-	defer tx.Rollback(ctx)
+	return tag.RowsAffected() > 0, nil
+}
 
-	if _, err := tx.Exec(ctx,
-		`UPDATE movies SET watched = true, watched_at = now() WHERE id = $1 AND theater_id = $2 AND NOT watched`,
-		movieID, theaterID); err != nil {
-		return err
+// DeleteListComment only deletes a comment its author wrote, on this list.
+func (s *Store) DeleteListComment(ctx context.Context, listID, commentID, userID int) (bool, error) {
+	tag, err := s.pool.Exec(ctx,
+		`DELETE FROM list_comments c USING list_items i
+		 WHERE c.id = $2 AND c.list_item_id = i.id AND i.list_id = $1 AND c.user_id = $3`,
+		listID, commentID, userID)
+	if err != nil {
+		return false, err
 	}
-	if _, err := tx.Exec(ctx, `DELETE FROM votes WHERE theater_id = $1`, theaterID); err != nil {
-		return err
+	return tag.RowsAffected() > 0, nil
+}
+
+// ListMemberRole returns the user's role from list_members, or "" when the list
+// isn't shared with them.
+func (s *Store) ListMemberRole(ctx context.Context, listID, userID int) (string, error) {
+	var role string
+	err := s.pool.QueryRow(ctx,
+		`SELECT role FROM list_members WHERE list_id = $1 AND user_id = $2`, listID, userID).Scan(&role)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
 	}
-	return tx.Commit(ctx)
+	return role, err
+}
+
+func (s *Store) ListMembers(ctx context.Context, listID int) ([]ListMember, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT m.user_id, u.username, m.role FROM list_members m
+		 JOIN users u ON u.id = m.user_id
+		 WHERE m.list_id = $1
+		 ORDER BY lower(u.username), m.user_id`, listID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var members []ListMember
+	for rows.Next() {
+		var m ListMember
+		if err := rows.Scan(&m.UserID, &m.Username, &m.Role); err != nil {
+			return nil, err
+		}
+		members = append(members, m)
+	}
+	return members, rows.Err()
+}
+
+// SetListMember shares the list with the user, or changes their role if it is
+// already shared with them.
+func (s *Store) SetListMember(ctx context.Context, listID, userID int, role string) error {
+	_, err := s.pool.Exec(ctx,
+		`INSERT INTO list_members (list_id, user_id, role) VALUES ($1, $2, $3)
+		 ON CONFLICT (list_id, user_id) DO UPDATE SET role = EXCLUDED.role`,
+		listID, userID, role)
+	return err
+}
+
+func (s *Store) RemoveListMember(ctx context.Context, listID, userID int) error {
+	_, err := s.pool.Exec(ctx,
+		`DELETE FROM list_members WHERE list_id = $1 AND user_id = $2`, listID, userID)
+	return err
+}
+
+// UserIDByUsername returns pgx.ErrNoRows when no user has that username.
+func (s *Store) UserIDByUsername(ctx context.Context, username string) (int, error) {
+	var id int
+	err := s.pool.QueryRow(ctx, `SELECT id FROM users WHERE username = $1`, username).Scan(&id)
+	return id, err
+}
+
+// SearchShareCandidates returns up to limit usernames that start with prefix
+// (ignoring case), leaving out the list's owner and anyone it is already shared
+// with.
+func (s *Store) SearchShareCandidates(ctx context.Context, listID, ownerID int, prefix string, limit int) ([]string, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT username FROM users
+		 WHERE username ILIKE $1
+		   AND id <> $2
+		   AND id NOT IN (SELECT user_id FROM list_members WHERE list_id = $3)
+		 ORDER BY lower(username), id
+		 LIMIT $4`,
+		likeEscaper.Replace(prefix)+"%", ownerID, listID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	usernames := make([]string, 0, limit)
+	for rows.Next() {
+		var username string
+		if err := rows.Scan(&username); err != nil {
+			return nil, err
+		}
+		usernames = append(usernames, username)
+	}
+	return usernames, rows.Err()
 }
