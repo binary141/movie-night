@@ -73,6 +73,7 @@
   * { box-sizing: border-box; }
   body {
     margin: 0;
+    position: relative; /* anchors .site-footer to the bottom of the page */
     font-family: 'General Sans', -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     background: var(--bg);
     color: var(--base900);
@@ -83,6 +84,8 @@
   }
   main { max-width: var(--page); margin: 0 auto; padding: 2rem 1.5rem 4rem; }
   main.narrow { max-width: 26rem; padding-top: 3.5rem; }
+  /* Sits inside main's bottom padding. */
+  .site-footer { position: absolute; bottom: 0.75rem; left: 0; right: 0; text-align: center; font-size: 0.8rem; }
   h1, h2, h3 { letter-spacing: -0.022em; margin: 0; }
   h1 { font-size: 1.75rem; font-weight: 600; line-height: 1.2; }
   h2 { font-size: 1.1rem; font-weight: 600; }
@@ -421,6 +424,10 @@
     .item-actions { margin-left: 0; }
   }
 </style>
+{{end}}
+
+{{define "footer"}}
+<footer class="site-footer muted">Version {{version}}</footer>
 {{end}}
 
 {{define "theme-toggle"}}

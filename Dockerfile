@@ -3,7 +3,10 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-RUN CGO_ENABLED=0 go build -o /movie-night .
+# Shown in the page footer. Declared after go mod download so changing it
+# doesn't download dependencies again.
+ARG VERSION=dev
+RUN CGO_ENABLED=0 go build -ldflags "-X main.version=${VERSION}" -o /movie-night .
 
 FROM alpine:latest
 RUN adduser -D app

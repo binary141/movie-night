@@ -21,6 +21,10 @@ var templateFS embed.FS
 //go:embed static
 var staticFS embed.FS
 
+// version is shown in every page's footer. Release builds set it with
+// -ldflags "-X main.version=...".
+var version = "dev"
+
 func main() {
 	loadDotEnv(".env")
 	setupLogging(os.Getenv("LOG_LEVEL"))
@@ -117,7 +121,8 @@ func main() {
 
 // parseTemplates loads the embedded templates and the functions they use.
 func parseTemplates() *template.Template {
-	funcs := template.FuncMap{"nav": newNav, "addTitle": newAddTitle, "removeItem": newRemoveItem}
+	funcs := template.FuncMap{"nav": newNav, "addTitle": newAddTitle, "removeItem": newRemoveItem,
+		"version": func() string { return version }}
 	return template.Must(template.New("").Funcs(funcs).ParseFS(templateFS, "templates/*.html"))
 }
 

@@ -13,7 +13,8 @@ jobs:
     steps:
       - uses: https://data.forgejo.org/actions/checkout@v4
       - name: Build
-        run: docker build -t "movie-night:$IMAGE_TAG" .
+        # VERSION is shown in the page footer.
+        run: docker build --build-arg VERSION="$IMAGE_TAG" -t "movie-night:$IMAGE_TAG" .
       - name: Deploy
         run: |
           cd /home/docker/docker-composes/movie-night
